@@ -249,6 +249,11 @@ func TestLimits(t *testing.T) {
 			t.Errorf("hit %d = %d, want %d", i+1, resp.StatusCode, want)
 		}
 	}
+	for _, path := range []string{"/.git/config", "/phpmyadmin/"} {
+		if resp, _ := do(t, "GET", failing.trap+path, ""); resp.StatusCode != 200 {
+			t.Errorf("first visit to %s = %d", path, resp.StatusCode)
+		}
+	}
 	s := start(t, nil)
 	if resp, _ := do(t, "POST", s.trap+"/other", strings.Repeat("x", 200_000)); resp.StatusCode != 202 {
 		t.Errorf("large body = %d", resp.StatusCode)

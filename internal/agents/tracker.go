@@ -33,6 +33,7 @@ type Agent struct {
 	LoginFails   int       `json:"login_fails"`
 	LoggedIn     bool      `json:"logged_in"`
 	LinkedTo     []string  `json:"linked_to,omitempty"`
+	Seen         []string  `json:"seen,omitempty"` // rules this agent has hit
 }
 
 type Event struct {
@@ -78,9 +79,12 @@ type Tracker struct {
 	canaries func(agentID string) []string
 	store    Store
 
+	// Decide reads these two for every visitor, so they must never wait for mu.
+	trapped sync.Map // agent id to time.Time
+	canary  sync.Map // secret to agent id
+
 	mu      sync.RWMutex
 	agents  map[string]*Agent
-	canary  map[string]string
 	events  []Event
 	hits    int64
 	wasted  int64
@@ -96,7 +100,7 @@ type Tracker struct {
 func New(secret []byte, store Store, canaries func(string) []string) (*Tracker, error) {
 	t := &Tracker{
 		secret: secret, store: store, canaries: canaries, OnEvent: func(Event) {},
-		agents: map[string]*Agent{}, canary: map[string]string{}, dirty: map[string]bool{},
+		agents: map[string]*Agent{}, dirty: map[string]bool{},
 		kinds: map[string]int64{}, rules: map[string]int64{},
 		stop: make(chan struct{}), done: make(chan struct{}),
 	}
@@ -119,8 +123,9 @@ func (t *Tracker) add(a *Agent) {
 		t.evict()
 	}
 	t.agents[a.ID] = a
+	t.trapped.Store(a.ID, a.TrappedUntil)
 	for _, c := range t.canaries(a.ID) {
-		t.canary[c] = a.ID
+		t.canary.Store(c, a.ID)
 	}
 }
 
@@ -133,19 +138,17 @@ func (t *Tracker) evict() {
 	slices.SortFunc(all, func(a, b *Agent) int { return a.LastSeen.Compare(b.LastSeen) })
 	for _, a := range all[:maxAgents/10] {
 		delete(t.agents, a.ID)
+		t.trapped.Delete(a.ID)
 		for _, c := range t.canaries(a.ID) {
-			delete(t.canary, c)
+			t.canary.Delete(c)
 		}
 	}
 }
 
 // Trapped reports whether this client is still inside its sticky window.
 func (t *Tracker) Trapped(ip, client string) bool {
-	id := fingerprint(t.secret, ip, client)
-	t.mu.RLock()
-	defer t.mu.RUnlock()
-	a := t.agents[id]
-	return a != nil && time.Now().Before(a.TrappedUntil)
+	until, ok := t.trapped.Load(fingerprint(t.secret, ip, client))
+	return ok && time.Now().Before(until.(time.Time))
 }
 
 // Trap marks the client as an attacker for the sticky window and returns its record.
@@ -160,6 +163,7 @@ func (t *Tracker) Trap(ip, client string, sticky time.Duration) Agent {
 		t.add(a)
 	}
 	a.LastSeen, a.TrappedUntil = now, now.Add(sticky)
+	t.trapped.Store(id, a.TrappedUntil)
 	t.dirty[id] = true
 	out := *a
 	t.mu.Unlock()
@@ -178,6 +182,7 @@ func (t *Tracker) Update(id string, edit func(*Agent)) Agent {
 		return Agent{ID: id}
 	}
 	edit(a)
+	t.trapped.Store(id, a.TrappedUntil)
 	t.dirty[id] = true
 	return *a
 }
@@ -192,19 +197,21 @@ func (t *Tracker) Waste(id string, d time.Duration) {
 
 // IsCanary reports whether secret was made up by us, whoever it was leaked to.
 func (t *Tracker) IsCanary(secret string) bool {
-	t.mu.RLock()
-	defer t.mu.RUnlock()
-	_, ok := t.canary[secret]
+	_, ok := t.canary.Load(secret)
 	return ok
 }
 
 // CheckCanary reports whether secret is one we leaked, and links the two agents
 // when it was leaked to somebody else.
 func (t *Tracker) CheckCanary(id, secret string) bool {
+	found, ok := t.canary.Load(secret)
+	if !ok {
+		return false
+	}
+	owner := found.(string)
 	t.mu.Lock()
-	owner, ok := t.canary[secret]
 	a := t.agents[id]
-	if !ok || a == nil {
+	if a == nil {
 		t.mu.Unlock()
 		return false
 	}

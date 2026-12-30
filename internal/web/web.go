@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"net/netip"
 	"net/url"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -24,7 +25,7 @@ import (
 const (
 	maxBody        = 64 << 10
 	loginsToGiveIn = 4 // a wrong password starts to work after this many failures
-	errorsAfter    = 3 // the first answers are always good, to get them interested
+	errorsAfter    = 3 // the first answers, and the first from each bait, are always good
 	writeTimeout   = 30 * time.Second
 )
 
@@ -200,9 +201,13 @@ func (t *Trap) respond(r *http.Request, rule *rules.Rule, agent agents.Agent, pa
 		req.JustIn = agent.LoggedIn
 		t.Tracker.Record(agents.Event{Kind: agents.Login, Agent: agent.ID, IP: agent.IP, Client: agent.Client, Rule: rule.ID, Detail: "user=" + user})
 	}
+	first := rule != nil && !slices.Contains(agent.Seen, rule.ID)
+	if first {
+		agent = t.Tracker.Update(agent.ID, func(a *agents.Agent) { a.Seen = append(slices.Clone(a.Seen), rule.ID) })
+	}
 	req.Framework, req.Tool, req.LoggedIn = agent.Framework, agent.Tool, agent.LoggedIn
 	resp := bait.Respond(req)
-	if resp.Blob == nil && !resp.Job && !req.JustIn && agent.Hits > errorsAfter && rand.Float64() < t.ErrorRate {
+	if resp.Blob == nil && !resp.Job && !req.JustIn && !first && agent.Hits > errorsAfter && rand.Float64() < t.ErrorRate {
 		req.Method, req.Bait = http.MethodGet, "outage"
 		return bait.Respond(req)
 	}
