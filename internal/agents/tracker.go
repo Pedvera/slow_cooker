@@ -1,0 +1,328 @@
+// Package agents remembers who fell into the trap. Every read is served from memory;
+// the store is written in the background, so its latency never reaches a request.
+package agents
+
+import (
+	"cmp"
+	"log/slog"
+	"slices"
+	"sync"
+	"time"
+)
+
+const (
+	maxAgents  = 50_000
+	maxEvents  = 10_000
+	maxDetail  = 512
+	flushEvery = 2 * time.Second
+	Retention  = 30 * 24 * time.Hour
+)
+
+type Agent struct {
+	ID           string    `json:"id"`
+	IP           string    `json:"ip"`
+	Client       string    `json:"client"`
+	FirstSeen    time.Time `json:"first_seen"`
+	LastSeen     time.Time `json:"last_seen"`
+	TrappedUntil time.Time `json:"trapped_until"`
+	Hits         int       `json:"hits"`
+	WastedMS     int64     `json:"wasted_ms"`
+	Framework    string    `json:"framework,omitempty"`
+	Tool         string    `json:"tool,omitempty"`
+	LoginFails   int       `json:"login_fails"`
+	LoggedIn     bool      `json:"logged_in"`
+	LinkedTo     []string  `json:"linked_to,omitempty"`
+}
+
+type Event struct {
+	ID     string    `json:"id"`
+	Kind   string    `json:"kind"`
+	Agent  string    `json:"agent"`
+	IP     string    `json:"ip"`
+	Client string    `json:"client"`
+	Time   time.Time `json:"time"`
+	Rule   string    `json:"rule,omitempty"`
+	Detail string    `json:"detail,omitempty"`
+}
+
+const (
+	Observed   = "observed"
+	Trapped    = "trapped"
+	Request    = "request"
+	Login      = "login"
+	Canary     = "canary_reused"
+	SSHLogin   = "ssh_login"
+	SSHCommand = "ssh_command"
+)
+
+type Stats struct {
+	Agents   int   `json:"agents"`
+	Hits     int64 `json:"hits"`
+	WastedMS int64 `json:"wasted_ms"`
+}
+
+type Store interface {
+	Load() ([]Agent, []Event, error)
+	Save([]Agent, []Event) error
+	Close() error
+}
+
+type Tracker struct {
+	OnEvent func(Event)
+
+	secret   []byte
+	canaries func(agentID string) []string
+	store    Store
+
+	mu      sync.RWMutex
+	agents  map[string]*Agent
+	canary  map[string]string
+	events  []Event
+	hits    int64
+	wasted  int64
+	dirty   map[string]bool
+	pending []Event
+	stop    chan struct{}
+	done    chan struct{}
+}
+
+// New loads saved state. canaries lists the fake secrets shown to an agent.
+func New(secret []byte, store Store, canaries func(string) []string) (*Tracker, error) {
+	t := &Tracker{
+		secret: secret, store: store, canaries: canaries, OnEvent: func(Event) {},
+		agents: map[string]*Agent{}, canary: map[string]string{}, dirty: map[string]bool{},
+		stop: make(chan struct{}), done: make(chan struct{}),
+	}
+	saved, events, err := store.Load()
+	if err != nil {
+		return nil, err
+	}
+	for _, a := range saved {
+		t.add(&a)
+		t.hits += int64(a.Hits)
+		t.wasted += a.WastedMS
+	}
+	t.events = events[max(0, len(events)-maxEvents):]
+	go t.flushLoop()
+	return t, nil
+}
+
+func (t *Tracker) add(a *Agent) {
+	if len(t.agents) >= maxAgents {
+		t.evict()
+	}
+	t.agents[a.ID] = a
+	for _, c := range t.canaries(a.ID) {
+		t.canary[c] = a.ID
+	}
+}
+
+// evict drops the stalest tenth at once, so a flood of new clients does not sort on every hit.
+func (t *Tracker) evict() {
+	all := make([]*Agent, 0, len(t.agents))
+	for _, a := range t.agents {
+		all = append(all, a)
+	}
+	slices.SortFunc(all, func(a, b *Agent) int { return a.LastSeen.Compare(b.LastSeen) })
+	for _, a := range all[:maxAgents/10] {
+		delete(t.agents, a.ID)
+		for _, c := range t.canaries(a.ID) {
+			delete(t.canary, c)
+		}
+	}
+}
+
+// Trapped reports whether this client is still inside its sticky window.
+func (t *Tracker) Trapped(ip, client string) bool {
+	id := fingerprint(t.secret, ip, client)
+	t.mu.RLock()
+	defer t.mu.RUnlock()
+	a := t.agents[id]
+	return a != nil && time.Now().Before(a.TrappedUntil)
+}
+
+// Trap marks the client as an attacker for the sticky window and returns its record.
+func (t *Tracker) Trap(ip, client string, sticky time.Duration) Agent {
+	client = clip(client)
+	id, now := fingerprint(t.secret, ip, client), time.Now()
+	t.mu.Lock()
+	a := t.agents[id]
+	fresh := a == nil
+	if fresh {
+		a = &Agent{ID: id, IP: ip, Client: client, FirstSeen: now}
+		t.add(a)
+	}
+	a.LastSeen, a.TrappedUntil = now, now.Add(sticky)
+	t.dirty[id] = true
+	out := *a
+	t.mu.Unlock()
+	if fresh {
+		t.Record(Event{Kind: Trapped, Agent: id, IP: ip, Client: client})
+	}
+	return out
+}
+
+// Update edits one agent under the lock and returns the result.
+func (t *Tracker) Update(id string, edit func(*Agent)) Agent {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	a := t.agents[id]
+	if a == nil {
+		return Agent{ID: id}
+	}
+	edit(a)
+	t.dirty[id] = true
+	return *a
+}
+
+func (t *Tracker) Hit(id string) Agent {
+	return t.Update(id, func(a *Agent) { a.Hits++; t.hits++ })
+}
+
+func (t *Tracker) Waste(id string, d time.Duration) {
+	t.Update(id, func(a *Agent) { a.WastedMS += d.Milliseconds(); t.wasted += d.Milliseconds() })
+}
+
+// IsCanary reports whether secret was made up by us, whoever it was leaked to.
+func (t *Tracker) IsCanary(secret string) bool {
+	t.mu.RLock()
+	defer t.mu.RUnlock()
+	_, ok := t.canary[secret]
+	return ok
+}
+
+// CheckCanary reports whether secret is one we leaked, and links the two agents
+// when it was leaked to somebody else.
+func (t *Tracker) CheckCanary(id, secret string) bool {
+	t.mu.Lock()
+	owner, ok := t.canary[secret]
+	a := t.agents[id]
+	if !ok || a == nil {
+		t.mu.Unlock()
+		return false
+	}
+	linked := owner != id && !slices.Contains(a.LinkedTo, owner) && len(a.LinkedTo) < 100
+	if linked {
+		a.LinkedTo = append(slices.Clone(a.LinkedTo), owner)
+		t.dirty[id] = true
+	}
+	ip, client := a.IP, a.Client
+	t.mu.Unlock()
+	if linked {
+		t.Record(Event{Kind: Canary, Agent: id, IP: ip, Client: client, Detail: "secret was leaked to " + owner})
+	}
+	return true
+}
+
+func (t *Tracker) Record(e Event) {
+	e.ID, e.Time = NewID("evt"), time.Now()
+	e.Detail, e.Client = clip(e.Detail), clip(e.Client)
+	t.mu.Lock()
+	t.events = append(t.events, e)
+	if len(t.events) > 2*maxEvents {
+		t.events = slices.Clone(t.events[len(t.events)-maxEvents:])
+	}
+	if len(t.pending) < maxEvents {
+		t.pending = append(t.pending, e)
+	}
+	t.mu.Unlock()
+	t.OnEvent(e)
+}
+
+func (t *Tracker) Agents() []Agent {
+	t.mu.RLock()
+	defer t.mu.RUnlock()
+	out := make([]Agent, 0, len(t.agents))
+	for _, a := range t.agents {
+		out = append(out, *a)
+	}
+	slices.SortFunc(out, func(a, b Agent) int {
+		return cmp.Or(b.LastSeen.Compare(a.LastSeen), cmp.Compare(a.ID, b.ID))
+	})
+	return out
+}
+
+func (t *Tracker) Agent(id string) (Agent, bool) {
+	t.mu.RLock()
+	defer t.mu.RUnlock()
+	a := t.agents[id]
+	if a == nil {
+		return Agent{}, false
+	}
+	return *a, true
+}
+
+// Events returns the newest first, optionally for one agent.
+func (t *Tracker) Events(agent string) []Event {
+	t.mu.RLock()
+	defer t.mu.RUnlock()
+	out := []Event{}
+	for _, e := range slices.Backward(t.events) {
+		if agent == "" || e.Agent == agent {
+			out = append(out, e)
+		}
+	}
+	return out
+}
+
+func (t *Tracker) Stats() Stats {
+	t.mu.RLock()
+	defer t.mu.RUnlock()
+	return Stats{len(t.agents), t.hits, t.wasted}
+}
+
+func (t *Tracker) flushLoop() {
+	defer close(t.done)
+	tick := time.NewTicker(flushEvery)
+	defer tick.Stop()
+	for {
+		select {
+		case <-tick.C:
+			t.flush()
+		case <-t.stop:
+			t.flush()
+			return
+		}
+	}
+}
+
+func (t *Tracker) flush() {
+	t.mu.Lock()
+	changed := make([]Agent, 0, len(t.dirty))
+	for id := range t.dirty {
+		if a := t.agents[id]; a != nil {
+			changed = append(changed, *a)
+		}
+	}
+	events := t.pending
+	t.dirty, t.pending = map[string]bool{}, nil
+	t.mu.Unlock()
+	if len(changed) == 0 && len(events) == 0 {
+		return
+	}
+	err := t.store.Save(changed, events)
+	if err == nil {
+		return
+	}
+	slog.Error("store write failed, will retry", "err", err)
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	for _, a := range changed {
+		t.dirty[a.ID] = true
+	}
+	room := max(0, maxEvents-len(t.pending))
+	t.pending = append(events[max(0, len(events)-room):], t.pending...)
+}
+
+func (t *Tracker) Close() error {
+	close(t.stop)
+	<-t.done
+	return t.store.Close()
+}
+
+func clip(s string) string {
+	if len(s) > maxDetail {
+		return s[:maxDetail]
+	}
+	return s
+}

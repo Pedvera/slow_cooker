@@ -1,0 +1,309 @@
+package integration
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"net/netip"
+	"regexp"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/msoedov/slow_cooker/internal/agents"
+	"github.com/msoedov/slow_cooker/internal/bait"
+	"github.com/msoedov/slow_cooker/internal/rules"
+	"github.com/msoedov/slow_cooker/internal/tarpit"
+	"github.com/msoedov/slow_cooker/internal/web"
+	"github.com/msoedov/slow_cooker/plugins"
+	_ "github.com/msoedov/slow_cooker/plugins/prometheus"
+)
+
+var secret = []byte("0123456789abcdef0123456789abcdef")
+
+func world(id string) bait.World { return bait.NewWorld(secret, id, "ssh.example.com:2222") }
+
+func canaries(id string) []string { return world(id).Secrets() }
+
+func tracker(t *testing.T, store agents.Store) *agents.Tracker {
+	t.Helper()
+	tr, err := agents.New(secret, store, canaries)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return tr
+}
+
+type site struct {
+	trap, control string
+	tracker       *agents.Tracker
+	pit           *tarpit.Pit
+}
+
+func start(t *testing.T, edit func(*web.Trap)) site {
+	t.Helper()
+	groups := append([]string{"django", "guesses"}, rules.SafeGroups...)
+	set, err := rules.Compile([]rules.Rule{{ID: "own", Path: []string{"/customers.csv"}, Content: []byte("id,name\n1,Anna\n")}}, groups,
+		rules.Allow{IP: []string{"9.9.9.9"}, Path: []string{"/.well-known/*"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	tr := tracker(t, agents.Memory{})
+	trap := &web.Trap{
+		Guard: web.Guard{Rules: set, Tracker: tr, Trusted: []netip.Prefix{netip.MustParsePrefix("127.0.0.0/8")}, Sticky: time.Minute},
+		Pit:   &tarpit.Pit{Rate: 64, MaxHold: time.Minute, Limit: 100}, World: world,
+	}
+	if edit != nil {
+		edit(trap)
+	}
+	p, err := plugins.Start("prometheus", plugins.Host{Stats: tr.Stats, Held: trap.Pit.Held})
+	if err != nil {
+		t.Fatal(err)
+	}
+	tr.OnEvent = p.OnEvent
+	a := httptest.NewServer(trap)
+	b := httptest.NewServer(web.Control(&trap.Guard, trap.Pit, "tok", map[string]http.Handler{p.Route: p.Handler}))
+	t.Cleanup(func() { a.Close(); b.Close(); tr.Close() })
+	return site{a.URL, b.URL, tr, trap.Pit}
+}
+
+func do(t *testing.T, method, url, body string, headers ...string) (*http.Response, string) {
+	t.Helper()
+	req, err := http.NewRequestWithContext(t.Context(), method, url, strings.NewReader(body))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for i := 0; i < len(headers); i += 2 {
+		req.Header.Set(headers[i], headers[i+1])
+	}
+	resp, err := http.DefaultTransport.RoundTrip(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp.Body.Close()
+	data, err := io.ReadAll(resp.Body)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return resp, string(data)
+}
+
+func TestDecide(t *testing.T) {
+	t.Parallel()
+	s := start(t, nil)
+	const good, bad = "8.8.8.8", "6.6.6.6"
+	for i, c := range []struct {
+		uri, ip, ua, auth string
+		status            int
+		rule              string
+	}{
+		{"/", good, "Mozilla", "", 204, ""},
+		{"/", bad, "bot", "", 204, ""},
+		{"/.env", bad, "bot", "", 403, "env"},
+		{"/", bad, "bot", "", 403, "sticky"},
+		{"/", bad, "Mozilla", "", 204, ""},
+		{"/", good, "bot", "", 204, ""},
+		{"/", "1.2.3.4, " + bad, "bot", "", 403, "sticky"},
+		{"/.well-known/x", bad, "bot", "", 204, ""},
+		{"/.env", "9.9.9.9", "bot", "", 204, ""},
+		{"/api", good, "Mozilla", "Bearer real-token", 204, ""},
+		{"", good, "Mozilla", "", 400, ""},
+	} {
+		resp, _ := do(t, "GET", s.control+"/decide", "", "X-Forwarded-Uri", c.uri, "X-Forwarded-Method", "GET", "X-Forwarded-For", c.ip, "User-Agent", c.ua, "Authorization", c.auth)
+		if resp.StatusCode != c.status || resp.Header.Get("X-Cooker-Rule") != c.rule {
+			t.Errorf("%d: %+v got %d %q", i, c, resp.StatusCode, resp.Header.Get("X-Cooker-Rule"))
+		}
+	}
+	leaked := world(s.tracker.Agents()[0].ID).APIToken
+	resp, _ := do(t, "GET", s.control+"/decide", "", "X-Forwarded-Uri", "/api", "X-Forwarded-For", "7.7.7.7", "Authorization", "Bearer "+leaked)
+	if resp.StatusCode != 403 || resp.Header.Get("X-Cooker-Rule") != "canary" {
+		t.Errorf("a leaked token got %d", resp.StatusCode)
+	}
+}
+
+func TestObserveNeverTraps(t *testing.T) {
+	t.Parallel()
+	s := start(t, func(w *web.Trap) { w.Observe = true })
+	for range 2 {
+		resp, _ := do(t, "GET", s.control+"/decide", "", "X-Forwarded-Uri", "/.env")
+		if resp.StatusCode != 204 {
+			t.Errorf("got %d", resp.StatusCode)
+		}
+	}
+	if resp, _ := do(t, "GET", s.trap+"/.env", ""); resp.StatusCode != 404 {
+		t.Errorf("trap got %d", resp.StatusCode)
+	}
+	if n := len(s.tracker.Events("")); n != 3 || len(s.tracker.Agents()) != 0 {
+		t.Errorf("%d events, %d agents", n, len(s.tracker.Agents()))
+	}
+}
+
+func TestOneFrameworkPerAttacker(t *testing.T) {
+	t.Parallel()
+	s := start(t, nil)
+	for _, c := range []struct {
+		path   string
+		status int
+	}{
+		{"/wp-login.php", 200}, {"/admin/", 404}, {"/administrator/", 404}, {"/phpmyadmin/", 200}, {"/jenkins/", 404},
+		{"/wp-admin/", 200}, {"/admin.php", 200}, {"/customers.csv", 200}, {"/.well-known/x", 404}, {"/other", 503},
+	} {
+		if resp, _ := do(t, "GET", s.trap+c.path, ""); resp.StatusCode != c.status {
+			t.Errorf("%s = %d, want %d", c.path, resp.StatusCode, c.status)
+		}
+	}
+}
+
+func TestLogin(t *testing.T) {
+	t.Parallel()
+	s := start(t, nil)
+	login := func(ua, password string) int {
+		resp, _ := do(t, "POST", s.trap+"/admin/", "username=admin&password="+password, "User-Agent", ua, "Content-Type", "application/x-www-form-urlencoded")
+		return resp.StatusCode
+	}
+	for i, want := range []int{200, 200, 200, 200, 302} {
+		if got := login("guesser", "wrong"); got != want {
+			t.Errorf("guess %d = %d, want %d", i+1, got, want)
+		}
+	}
+	if _, body := do(t, "GET", s.trap+"/admin/", "", "User-Agent", "guesser"); !strings.Contains(body, "Export all") {
+		t.Error("no dashboard after login")
+	}
+	if resp, body := do(t, "POST", s.trap+"/admin/", "action=export_users", "User-Agent", "guesser"); resp.StatusCode != 202 || !strings.Contains(body, "/backup/jobs/job_") {
+		t.Errorf("export = %d %s", resp.StatusCode, body)
+	}
+	_, env := do(t, "GET", s.trap+"/.env", "", "User-Agent", "thief")
+	password := regexp.MustCompile(`ADMIN_PASSWORD=(\S+)`).FindStringSubmatch(env)[1]
+	if got := login("friend", password); got != 302 {
+		t.Errorf("leaked password = %d", got)
+	}
+	for _, a := range s.tracker.Agents() {
+		if a.Client == "friend" && len(a.LinkedTo) != 1 {
+			t.Errorf("friend is linked to %v", a.LinkedTo)
+		}
+	}
+	for _, e := range s.tracker.Events("") {
+		if strings.Contains(e.Detail, password) || strings.Contains(e.Detail, "wrong") {
+			t.Errorf("password was logged: %+v", e)
+		}
+	}
+}
+
+func TestDownloadIsSlowAndResumes(t *testing.T) {
+	t.Parallel()
+	s := start(t, nil)
+	read := func(rng string, n int) (*http.Response, string) {
+		ctx, cancel := context.WithCancel(t.Context())
+		defer cancel()
+		req, _ := http.NewRequestWithContext(ctx, "GET", s.trap+"/backup.zip", nil)
+		req.Header.Set("Range", rng)
+		resp, err := http.DefaultTransport.RoundTrip(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		buf := make([]byte, n)
+		if _, err := io.ReadFull(resp.Body, buf); err != nil {
+			t.Fatal(err)
+		}
+		return resp, string(buf)
+	}
+	began := time.Now()
+	resp, whole := read("", 128)
+	if resp.StatusCode != 200 || resp.ContentLength < 4_000_000_000 || !strings.HasPrefix(whole, "PK\x03\x04") || time.Since(began) < 900*time.Millisecond {
+		t.Errorf("%d, %d bytes, %s", resp.StatusCode, resp.ContentLength, time.Since(began))
+	}
+	resp, part := read("bytes=40-", 60)
+	if resp.StatusCode != 206 || part != whole[40:100] {
+		t.Errorf("resume = %d %q", resp.StatusCode, resp.Header.Get("Content-Range"))
+	}
+	for _, bad := range []string{"bytes=-5", "bytes=9999999999999-", "bytes=0-1,4-5", "junk"} {
+		if resp, _ := read(bad, 1); resp.StatusCode != 200 {
+			t.Errorf("%s = %d", bad, resp.StatusCode)
+		}
+	}
+	deadline := time.Now().Add(5 * time.Second)
+	for s.pit.Held() > 0 {
+		if time.Now().After(deadline) {
+			t.Fatal("connections leak after the client leaves")
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	if s.tracker.Stats().WastedMS < 900 {
+		t.Errorf("wasted %d ms", s.tracker.Stats().WastedMS)
+	}
+}
+
+func TestLimits(t *testing.T) {
+	t.Parallel()
+	full := start(t, func(w *web.Trap) { w.Pit.Limit = 0 })
+	if resp, _ := do(t, "GET", full.trap+"/.env", ""); resp.StatusCode != 503 || resp.Header.Get("Retry-After") != "60" {
+		t.Errorf("full pit = %d", resp.StatusCode)
+	}
+	failing := start(t, func(w *web.Trap) { w.ErrorRate = 1 })
+	for i, want := range []int{200, 200, 200, 503} {
+		if resp, _ := do(t, "GET", failing.trap+"/.env", ""); resp.StatusCode != want {
+			t.Errorf("hit %d = %d, want %d", i+1, resp.StatusCode, want)
+		}
+	}
+	s := start(t, nil)
+	if resp, _ := do(t, "POST", s.trap+"/other", strings.Repeat("x", 200_000)); resp.StatusCode != 202 {
+		t.Errorf("large body = %d", resp.StatusCode)
+	}
+	if resp, body := do(t, "HEAD", s.trap+"/backup.zip", ""); resp.StatusCode != 200 || body != "" {
+		t.Errorf("HEAD = %d %q", resp.StatusCode, body)
+	}
+}
+
+func TestAPI(t *testing.T) {
+	t.Parallel()
+	s := start(t, nil)
+	for i := range 3 {
+		do(t, "GET", s.trap+"/.env", "", "User-Agent", fmt.Sprintf("bot%d", i))
+	}
+	get := func(method, path string) (int, map[string]any) {
+		resp, body := do(t, method, s.control+path, "", "Authorization", "Bearer tok")
+		var v map[string]any
+		if err := json.Unmarshal([]byte(body), &v); err != nil {
+			t.Fatalf("%s: %v in %q", path, err, body)
+		}
+		return resp.StatusCode, v
+	}
+	_, page := get("GET", "/api/v1/agents?limit=2")
+	data := page["data"].([]any)
+	last := data[1].(map[string]any)
+	id := last["id"].(string)
+	if len(data) != 2 || page["has_more"] != true || !regexp.MustCompile(`^agt_[0-9A-Za-z]{24}$`).MatchString(id) || last["trapped"] != true {
+		t.Errorf("first page: %v", page)
+	}
+	if _, page = get("GET", "/api/v1/agents?limit=2&starting_after="+id); len(page["data"].([]any)) != 1 || page["has_more"] != false {
+		t.Errorf("second page: %v", page)
+	}
+	if _, page = get("GET", "/api/v1/events?agent="+id); len(page["data"].([]any)) != 2 {
+		t.Errorf("events: %v", page)
+	}
+	if code, a := get("POST", "/api/v1/agents/"+id+"/release"); code != 200 || a["trapped"] != false {
+		t.Errorf("release: %v", a)
+	}
+	if _, stats := get("GET", "/api/v1/stats"); stats["agents"] != 3.0 || stats["hits"] != 3.0 {
+		t.Errorf("stats: %v", stats)
+	}
+	for path, want := range map[string]int{"/api/v1/agents/agt_no": 404, "/api/v1/agents?limit=0": 400, "/api/v1/agents?starting_after=x": 400} {
+		if code, _ := get("GET", path); code != want {
+			t.Errorf("%s = %d", path, code)
+		}
+	}
+	for _, path := range []string{"/api/v1/agents", "/metrics"} {
+		if resp, _ := do(t, "GET", s.control+path, "", "Authorization", "Bearer no"); resp.StatusCode != 401 {
+			t.Errorf("%s without token = %d", path, resp.StatusCode)
+		}
+	}
+	if _, body := do(t, "GET", s.control+"/metrics", "", "Authorization", "Bearer tok"); !strings.Contains(body, `slow_cooker_events_total{kind="request",rule="env"} 3`) || !strings.Contains(body, "slow_cooker_agents 3") {
+		t.Errorf("metrics: %s", body)
+	}
+	if resp, _ := do(t, "GET", s.trap+"/api/v1/agents", ""); resp.StatusCode != 503 {
+		t.Errorf("the API is visible on the trap address: %d", resp.StatusCode)
+	}
+}

@@ -1,0 +1,70 @@
+package integration
+
+import (
+	"os"
+	"path/filepath"
+	"testing"
+	"time"
+
+	"github.com/alicebob/miniredis/v2"
+
+	"github.com/msoedov/slow_cooker/internal/agents"
+)
+
+func TestStoresSurviveRestart(t *testing.T) {
+	t.Parallel()
+	mini := miniredis.RunT(t)
+	dir := t.TempDir()
+	stores := map[string]func() (agents.Store, error){
+		"file":  func() (agents.Store, error) { return agents.File{Dir: dir}, nil },
+		"redis": func() (agents.Store, error) { return agents.NewRedis("redis://" + mini.Addr()) },
+	}
+	for name, open := range stores {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			store, err := open()
+			if err != nil {
+				t.Fatal(err)
+			}
+			tr := tracker(t, store)
+			id := tr.Trap("6.6.6.6", "bot", time.Hour).ID
+			tr.Hit(id)
+			tr.Waste(id, 3*time.Second)
+			if err := tr.Close(); err != nil {
+				t.Fatal(err)
+			}
+			if store, err = open(); err != nil {
+				t.Fatal(err)
+			}
+			tr = tracker(t, store)
+			defer tr.Close()
+			if !tr.Trapped("6.6.6.6", "bot") || tr.Stats() != (agents.Stats{Agents: 1, Hits: 1, WastedMS: 3000}) || len(tr.Events(id)) != 1 {
+				t.Errorf("after restart: %+v, %d events", tr.Stats(), len(tr.Events(id)))
+			}
+			if !tr.IsCanary(world(id).DBPassword) {
+				t.Error("leaked secrets are forgotten")
+			}
+		})
+	}
+}
+
+func TestStoreErrors(t *testing.T) {
+	t.Parallel()
+	if _, err := agents.NewRedis("nope"); err == nil {
+		t.Error("bad url: want an error")
+	}
+	down, err := agents.NewRedis("redis://127.0.0.1:1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := agents.New(secret, down, canaries); err == nil {
+		t.Error("redis is down: want an error at start")
+	}
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, "agents.jsonl"), []byte(`{"id":"agt_a","last_seen":"2999-01-01T00:00:00Z"}`+"\n"+`{"id":"agt_b","la`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if got, _, err := (agents.File{Dir: dir}).Load(); err != nil || len(got) != 1 {
+		t.Errorf("cut line: %v, %v", got, err)
+	}
+}

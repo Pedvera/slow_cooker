@@ -1,0 +1,166 @@
+# slow_cooker
+
+[![test](https://github.com/msoedov/slow_cooker/actions/workflows/test.yml/badge.svg)](https://github.com/msoedov/slow_cooker/actions/workflows/test.yml)
+
+A honeypot that wastes the time of AI agents and scanners attacking your site.
+
+When something asks for `/.env`, `/wp-login.php` or `/backup.zip`, your proxy hands it to slow_cooker. It answers with fake secrets, fake admin panels and a 4.7 GB backup sent at 16 bytes per second. Your app never sees the request.
+
+> **Not a replacement for a WAF.** slow_cooker does not inspect requests for attacks such as SQL injection, and an attacker who never touches bait goes straight to your app. Keep your WAF, and run this behind it to catch and slow down what gets through.
+
+- **HTTP bait:** `.env`, `.git`, AWS keys, backups, and panels for Django, WordPress, Laravel Nova, Joomla, Spring, phpMyAdmin, Jenkins and Tomcat. Each attacker sees one framework and one tool, because a server with all of them is an obvious trap.
+- **API bait:** GraphQL with endless pages, and an MCP server whose jobs never finish.
+- **Fake SSH:** a shell over an invented file system. The disk is full, and deleting files never helps. It runs no real commands and refuses port forwarding.
+- **Traceable secrets:** every attacker gets different passwords. When one is used from another IP, the two are linked.
+- **Alerts:** Slack, Telegram or any webhook.
+- **Storage:** memory, file or Redis.
+
+## Quick start
+
+Needs Go 1.27.
+
+```sh
+git clone https://github.com/msoedov/slow_cooker
+cd slow_cooker
+go build -o slow_cooker ./cmd/slow_cooker
+./slow_cooker check
+./slow_cooker serve
+```
+
+To install only the binary: `go install github.com/msoedov/slow_cooker/cmd/slow_cooker@latest`.
+
+In another terminal:
+
+```sh
+curl -N http://127.0.0.1:8666/.env
+ssh -p 2222 deploy@127.0.0.1   # any password works on the 4th try
+```
+
+## Caddy
+
+Stock Caddy works, with no plugin. Pick one of two modes.
+
+### Inline
+
+Caddy matches the paths itself and sends only those to the trap. Normal requests have no extra step.
+
+```caddyfile
+example.com {
+	@slow_cooker path */.env /.env.* /.git */.git/* /wp-login.php /wp-admin/* /backup.zip /backup/*
+	handle @slow_cooker {
+		reverse_proxy 127.0.0.1:8666 {
+			flush_interval -1
+		}
+	}
+	handle {
+		reverse_proxy 127.0.0.1:3000
+	}
+}
+```
+
+`slow_cooker caddy inline` prints the matcher for all the path rules in your config. Rules that look at the method or User-Agent need decide mode.
+
+### Decide
+
+Caddy asks slow_cooker about every request. This also catches scanner User-Agents and reused fake secrets, and a caught client stays in the trap for every path.
+
+```sh
+slow_cooker caddy decide > slow_cooker.caddy
+```
+
+```caddyfile
+import slow_cooker.caddy
+
+example.com {
+	import slow_cooker 127.0.0.1:3000
+}
+```
+
+If slow_cooker is down, visitors still reach your app. A full example is in [examples/Caddyfile](examples/Caddyfile), and [examples/nginx.conf](examples/nginx.conf) does the same for Nginx.
+
+If Caddy itself sits behind a CDN, set its `trusted_proxies`. Otherwise all visitors share the CDN's address.
+
+## Configuration
+
+Everything is in [slow_cooker.toml](slow_cooker.toml). `slow_cooker check` validates it.
+
+**Before you go live:**
+
+1. Remove your own stack from `traps`. On a WordPress site, `wordpress` would trap real users.
+2. Set `mode = "observe"` and use decide mode. Matches are logged and nothing is trapped.
+3. Add your monitoring and office IPs to `[allow]`.
+
+`django` (`/admin`), `graphql`, `mcp` and `guesses` (`/login.php`) are off by default, because ordinary apps use those paths.
+
+Add your own bait:
+
+```toml
+[[rule]]
+id = "customers"
+path = ["/customers.csv"]
+file = "bait/customers.csv"
+```
+
+A `*` is allowed at the start or end of a path.
+
+## API
+
+Served on the `control` address, which must stay private. Set `token` to require `Authorization: Bearer <token>`. It is mandatory on any address other than loopback.
+
+| Request | Result |
+| --- | --- |
+| `GET /decide` | 204 pass, 403 trap. Never needs a token |
+| `GET /api/v1/agents` | Caught clients, newest first |
+| `GET /api/v1/agents/{id}` | One client |
+| `POST /api/v1/agents/{id}/release` | Let a client out after a false alarm |
+| `GET /api/v1/events?agent={id}` | What a client did |
+| `GET /api/v1/stats` | Totals, including time wasted |
+| `GET /metrics` | Prometheus plugin |
+
+Lists take `limit` and `starting_after`.
+
+## Footprint
+
+Measured on an Apple M1 with macOS and Go 1.27.1. Treat it as a guide, since the load generator ran on the same machine.
+
+| | |
+| --- | --- |
+| Binary, `-ldflags="-s -w"` | 11.3 MB (Linux amd64: 11.8 MB) |
+| Binary, plain build | 16.4 MB |
+| RAM when idle | 11 MB |
+| RAM with 1,000 downloads held open | 51 MB |
+| CPU with 1,000 downloads held open | about 3% of one core |
+| Decide, 8 parallel clients | 0.27 ms median, 2.7 ms p99 |
+
+## Limits
+
+- It buys time and warns you. It does not replace a WAF, patching or secret hygiene.
+- A careful attacker can recognise a honeypot.
+- Hitting a trap does not prove the client is an AI.
+- Each held download also holds a connection in your proxy. `max_connections` caps this.
+- Clients are told apart by IP and User-Agent, so changing either one looks like a new client.
+- Several instances can share one Redis for storage, but each learns about caught clients only when it starts.
+
+## Contributing
+
+| Path | What is there |
+| --- | --- |
+| `internal/rules` | Which requests are trapped |
+| `internal/bait` | What attackers see over HTTP |
+| `internal/sshd` | The fake SSH server and shell |
+| `internal/web` | Trap handler, decide endpoint, API |
+| `internal/agents` | Tracking and storage |
+| `plugins` | Optional features, such as Prometheus |
+
+To add an admin panel, describe it in `internal/bait/panels.go` and add its paths to `internal/rules/builtin.go`. To add a plugin, copy `plugins/prometheus` and import it in `cmd/slow_cooker/plugins.go`.
+
+```sh
+go test ./...
+CADDY_BIN=$(which caddy) NGINX_BIN=$(which nginx) go test ./tests/system
+```
+
+Without those two variables the proxy tests are skipped.
+
+## License
+
+[Apache-2.0](LICENSE)

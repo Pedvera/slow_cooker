@@ -1,0 +1,271 @@
+// Package web serves the trap to attackers and the control API to operators.
+package web
+
+import (
+	"encoding/json"
+	"errors"
+	"io"
+	"log/slog"
+	"math/rand/v2"
+	"net/http"
+	"net/netip"
+	"net/url"
+	"strconv"
+	"strings"
+	"time"
+
+	"github.com/msoedov/slow_cooker/internal/agents"
+	"github.com/msoedov/slow_cooker/internal/bait"
+	"github.com/msoedov/slow_cooker/internal/rules"
+	"github.com/msoedov/slow_cooker/internal/tarpit"
+)
+
+const (
+	maxBody        = 64 << 10
+	loginsToGiveIn = 4 // a wrong password starts to work after this many failures
+	errorsAfter    = 3 // the first answers are always good, to get them interested
+	writeTimeout   = 30 * time.Second
+)
+
+type Guard struct {
+	Rules   *rules.Set
+	Tracker *agents.Tracker
+	Trusted []netip.Prefix // proxies whose X-Forwarded-For we believe
+	Sticky  time.Duration
+	Observe bool
+}
+
+// clientIP takes the last forwarded address that is not one of our proxies.
+// Anything further left was written by the client.
+func (g *Guard) clientIP(r *http.Request) netip.Addr {
+	addr, err := netip.ParseAddrPort(r.RemoteAddr)
+	if err != nil {
+		return netip.Addr{}
+	}
+	ip := addr.Addr().Unmap()
+	hops := strings.Split(strings.Join(r.Header.Values("X-Forwarded-For"), ","), ",")
+	for i := len(hops) - 1; i >= 0 && rules.Contains(g.Trusted, ip); i-- {
+		next, err := netip.ParseAddr(strings.TrimSpace(hops[i]))
+		if err != nil {
+			break
+		}
+		ip = next.Unmap()
+	}
+	return ip
+}
+
+// Decide answers a proxy's subrequest: 204 means pass to the app, 403 means send to the trap.
+// It reads memory only.
+func (g *Guard) Decide(w http.ResponseWriter, r *http.Request) {
+	uri, method := r.Header.Get("X-Forwarded-Uri"), r.Header.Get("X-Forwarded-Method")
+	if uri == "" {
+		http.Error(w, "X-Forwarded-Uri is missing", http.StatusBadRequest)
+		return
+	}
+	ip, path, client := g.clientIP(r), rules.Clean(uri), r.UserAgent()
+	if g.Rules.Allowed(ip, path) {
+		w.WriteHeader(http.StatusNoContent)
+		return
+	}
+	id := ""
+	if rule := g.Rules.Match(method, path, client); rule != nil {
+		id = rule.ID
+	} else if secret := authSecret(r); secret != "" && g.Tracker.IsCanary(secret) {
+		id = "canary"
+	} else if !g.Observe && g.Tracker.Trapped(ip.String(), client) {
+		id = "sticky"
+	}
+	if id == "" {
+		w.WriteHeader(http.StatusNoContent)
+		return
+	}
+	w.Header().Set("X-Cooker-Rule", id)
+	if g.Observe {
+		g.Tracker.Record(agents.Event{Kind: agents.Observed, IP: ip.String(), Client: client, Rule: id, Detail: method + " " + uri})
+		w.WriteHeader(http.StatusNoContent)
+		return
+	}
+	g.Tracker.Trap(ip.String(), client, g.Sticky)
+	w.WriteHeader(http.StatusForbidden)
+}
+
+type Trap struct {
+	Guard
+	Pit       *tarpit.Pit
+	ErrorRate float64
+	World     func(agentID string) bait.World
+}
+
+func (t *Trap) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	ip, path, client := t.clientIP(r), rules.Clean(r.URL.EscapedPath()), r.UserAgent()
+	rule := t.Rules.Match(r.Method, path, client)
+	if t.Observe && rule != nil {
+		t.Tracker.Record(agents.Event{Kind: agents.Observed, IP: ip.String(), Client: client, Rule: rule.ID, Detail: r.Method + " " + r.RequestURI})
+	}
+	if t.Observe || t.Rules.Allowed(ip, path) {
+		http.NotFound(w, r)
+		return
+	}
+	if !t.Pit.Enter() {
+		w.Header().Set("Retry-After", "60")
+		http.Error(w, "Service Unavailable", http.StatusServiceUnavailable)
+		return
+	}
+	defer t.Pit.Leave()
+
+	id := t.Tracker.Trap(ip.String(), client, t.Sticky).ID
+	agent := t.Tracker.Hit(id)
+	start := time.Now()
+	defer func() { t.Tracker.Waste(id, time.Since(start)) }()
+
+	ruleID := ""
+	if rule != nil {
+		ruleID = rule.ID
+	}
+	t.Tracker.Record(agents.Event{Kind: agents.Request, Agent: id, IP: agent.IP, Client: client, Rule: ruleID, Detail: r.Method + " " + r.RequestURI})
+	control := http.NewResponseController(w)
+	control.SetReadDeadline(start.Add(writeTimeout))
+	body, err := readBody(w, r)
+	if err != nil {
+		return
+	}
+	control.SetReadDeadline(time.Time{})
+	t.send(w, r, t.respond(r, rule, agent, path, body))
+}
+
+func (t *Trap) respond(r *http.Request, rule *rules.Rule, agent agents.Agent, path string, body []byte) bait.Response {
+	secret := authSecret(r)
+	known := secret != "" && t.Tracker.CheckCanary(agent.ID, secret)
+	if rule != nil && rule.Content != nil {
+		return bait.Response{Status: 200, Header: http.Header{"Content-Type": {http.DetectContentType(rule.Content)}}, Body: rule.Content}
+	}
+	req := bait.Request{
+		Method: r.Method, Path: path, RawPath: r.URL.Path, Body: body, Bait: "outage",
+		NewJob: bait.JobID(time.Now(), agents.NewID("x")[2:20]), Now: time.Now(), World: t.World(agent.ID),
+	}
+	if rule != nil {
+		req.Bait = rule.Bait
+	}
+	if name, kind := bait.Product(req.Bait); kind != "" {
+		agent = t.Tracker.Update(agent.ID, func(a *agents.Agent) {
+			if kind == "framework" && a.Framework == "" {
+				a.Framework = name
+			}
+			if kind == "tool" && a.Tool == "" {
+				a.Tool = name
+			}
+		})
+		if agent.Framework != name && agent.Tool != name {
+			return bait.NotFound()
+		}
+	}
+	if user, password, ok := login(r, req.Bait, body); ok && !agent.LoggedIn {
+		known = t.Tracker.CheckCanary(agent.ID, password) || known
+		agent = t.Tracker.Update(agent.ID, func(a *agents.Agent) {
+			a.LoginFails++
+			a.LoggedIn = known || a.LoginFails > loginsToGiveIn
+		})
+		req.JustIn = agent.LoggedIn
+		t.Tracker.Record(agents.Event{Kind: agents.Login, Agent: agent.ID, IP: agent.IP, Client: agent.Client, Rule: rule.ID, Detail: "user=" + user})
+	}
+	req.Framework, req.Tool, req.LoggedIn = agent.Framework, agent.Tool, agent.LoggedIn
+	resp := bait.Respond(req)
+	if resp.Blob == nil && !resp.Job && !req.JustIn && agent.Hits > errorsAfter && rand.Float64() < t.ErrorRate {
+		req.Method, req.Bait = http.MethodGet, "outage"
+		return bait.Respond(req)
+	}
+	return resp
+}
+
+func (t *Trap) send(w http.ResponseWriter, r *http.Request, resp bait.Response) {
+	size, offset := int64(len(resp.Body)), int64(0)
+	if resp.Blob != nil {
+		size = resp.Blob.Size
+		offset = rangeStart(r.Header.Get("Range"), size)
+	}
+	for k, v := range resp.Header {
+		w.Header()[k] = v
+	}
+	w.Header().Set("Content-Length", strconv.FormatInt(size-offset, 10))
+	if offset > 0 {
+		resp.Status = http.StatusPartialContent
+		w.Header().Set("Content-Range", "bytes "+strconv.FormatInt(offset, 10)+"-"+strconv.FormatInt(size-1, 10)+"/"+strconv.FormatInt(size, 10))
+	}
+	w.WriteHeader(resp.Status)
+	control := http.NewResponseController(w)
+	write := func(p []byte) error {
+		control.SetWriteDeadline(time.Now().Add(writeTimeout))
+		if _, err := w.Write(p); err != nil {
+			return err
+		}
+		return control.Flush()
+	}
+	if err := control.Flush(); err != nil || r.Method == http.MethodHead {
+		return
+	}
+	var err error
+	if resp.Blob != nil {
+		err = t.Pit.File(r.Context(), resp.Blob, offset, write)
+	} else {
+		err = t.Pit.Page(r.Context(), resp.Body, write)
+	}
+	if err != nil {
+		// Cut the connection, so the client sees a broken download and tries again.
+		panic(http.ErrAbortHandler)
+	}
+}
+
+// readBody keeps the first 64 KB. An oversized upload is cut, not refused.
+func readBody(w http.ResponseWriter, r *http.Request) ([]byte, error) {
+	body, err := io.ReadAll(http.MaxBytesReader(w, r.Body, maxBody))
+	if _, tooBig := errors.AsType[*http.MaxBytesError](err); tooBig {
+		return body, nil
+	}
+	return body, err
+}
+
+func rangeStart(header string, size int64) int64 {
+	spec, ok := strings.CutPrefix(header, "bytes=")
+	if !ok || strings.Contains(spec, ",") {
+		return 0
+	}
+	from, to, _ := strings.Cut(spec, "-")
+	n, err := strconv.ParseInt(from, 10, 64)
+	if err != nil || to != "" || n < 0 || n >= size {
+		return 0
+	}
+	return n
+}
+
+func authSecret(r *http.Request) string {
+	if _, password, ok := r.BasicAuth(); ok {
+		return password
+	}
+	if token, ok := strings.CutPrefix(r.Header.Get("Authorization"), "Bearer "); ok {
+		return token
+	}
+	return r.Header.Get("X-Api-Key")
+}
+
+func login(r *http.Request, name string, body []byte) (user, password string, ok bool) {
+	if user, password, ok = r.BasicAuth(); ok && name == "tomcat" {
+		return user, password, true
+	}
+	userField, passField := bait.LoginFields(name)
+	if r.Method != http.MethodPost || passField == "" {
+		return "", "", false
+	}
+	form, err := url.ParseQuery(string(body))
+	if err != nil {
+		return "", "", false
+	}
+	return form.Get(userField), form.Get(passField), form.Get(passField) != ""
+}
+
+func writeJSON(w http.ResponseWriter, status int, v any) {
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(status)
+	if err := json.NewEncoder(w).Encode(v); err != nil {
+		slog.Debug("api response failed", "err", err)
+	}
+}

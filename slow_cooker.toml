@@ -1,0 +1,71 @@
+# Trap address: Caddy or Nginx proxies attackers here.
+listen = "127.0.0.1:8666"
+
+# Decide endpoint, API and metrics. Keep it private. Any other address needs a token.
+control = "127.0.0.1:8667"
+# token = "${SLOW_COOKER_TOKEN}"
+
+# "observe" only logs what would be trapped. Start there on a live site.
+mode = "trap"
+
+# Remove what you really run. These also exist, but ordinary sites use the
+# same paths: "django" (/admin), "graphql", "mcp", "guesses" (/login.php).
+traps = ["files", "wordpress", "joomla", "laravel", "spring", "phpmyadmin", "jenkins", "tomcat", "scanners"]
+
+# How long every request from a caught client (same IP and User-Agent) stays in the trap.
+sticky = "30m"
+
+data_dir = "data"
+trusted_proxies = ["127.0.0.0/8", "::1"]
+
+[allow]
+ip = []
+path = ["/.well-known/*"]
+
+[tarpit]
+page_time = "15s"
+bytes_per_second = 16
+max_hold = "30m"
+error_rate = 0.3
+max_connections = 2000
+
+[ssh]
+listen = "127.0.0.1:2222"
+# The address written into leaked configs. Leave it out to keep SSH unmentioned.
+# advertise = "deploy.example.com:2222"
+delay = "1.5s"
+accept_after = 3
+max_sessions = 100
+
+[store]
+type = "file" # memory, file or redis
+# url = "redis://127.0.0.1:6379/0"
+
+# Your own bait. Custom rules win over the built-in ones.
+# [[rule]]
+# id = "customers"
+# path = ["/customers.csv"]
+# file = "bait/customers.csv"
+#
+# [[rule]]
+# id = "old_admin"
+# path = ["/old-admin/*"]
+# method = ["GET", "POST"]
+# bait = "login"
+
+# [[alert]]
+# type = "slack"
+# url = "${SLACK_WEBHOOK_URL}"
+#
+# [[alert]]
+# type = "telegram"
+# token = "${TELEGRAM_TOKEN}"
+# chat = "${TELEGRAM_CHAT}"
+#
+# [[alert]]
+# type = "webhook"
+# url = "https://example.com/hook"
+# events = ["trapped", "canary_reused", "ssh_login", "ssh_command"]
+
+[plugin.prometheus]
+path = "/metrics"
