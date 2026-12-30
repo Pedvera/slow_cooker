@@ -222,9 +222,13 @@ func (t *Tracker) CheckCanary(id, secret string) bool {
 		t.dirty[id] = true
 	}
 	ip, client := a.IP, a.Client
+	detail := "secret was leaked to " + owner
+	if first := t.agents[owner]; first != nil {
+		detail += " at " + first.IP
+	}
 	t.mu.Unlock()
 	if linked {
-		t.Record(Event{Kind: Canary, Agent: id, IP: ip, Client: client, Detail: "secret was leaked to " + owner})
+		t.Record(Event{Kind: Canary, Agent: id, IP: ip, Client: client, Detail: detail})
 	}
 	return true
 }

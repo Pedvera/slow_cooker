@@ -72,7 +72,7 @@ func (s *Server) Serve(ctx context.Context, l net.Listener) error {
 			s.active.Add(-1)
 			if time.Since(lastFull) > time.Minute {
 				lastFull = time.Now()
-				slog.Warn("ssh is full, dropping connections", "sessions", s.MaxSessions, "ip", conn.RemoteAddr().String())
+				slog.Warn("ssh is full, dropping connections", "sessions", s.MaxSessions, "ip", host(conn))
 			}
 			conn.Close()
 			continue
@@ -83,6 +83,11 @@ func (s *Server) Serve(ctx context.Context, l net.Listener) error {
 			s.handle(ctx, conn)
 		}()
 	}
+}
+
+func host(c net.Conn) string {
+	h, _, _ := net.SplitHostPort(c.RemoteAddr().String())
+	return h
 }
 
 func (s *Server) handle(ctx context.Context, conn net.Conn) {
@@ -129,6 +134,9 @@ func (s *Server) handle(ctx context.Context, conn net.Conn) {
 		defer func() { s.Tracker.Waste(agentID, time.Since(start)) }()
 	}
 	if err != nil {
+		if agentID == "" { // port scans and key-only clients never try a password
+			slog.Info("ssh left without a password", "ip", ip.String(), "err", err)
+		}
 		return
 	}
 	defer sshConn.Close()

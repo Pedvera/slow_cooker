@@ -187,7 +187,7 @@ cp plugins/harness/ui.md ~/.claude/skills/slow-cooker-dashboard/SKILL.md
 
 ## Logs
 
-slow_cooker logs to stderr, one line per event, in color when stderr is a terminal. Set `NO_COLOR=1` for plain text. A trapped request gets two lines: `request` when it arrives, and `request done` with the status, bytes sent, time held and the kind of instruction it carried. SSH logins, commands and session ends, sent alerts, store errors and a full trap are logged too. Passwords are never logged, only user names.
+slow_cooker logs to stderr, one line per event, in color when stderr is a terminal. Set `NO_COLOR=1` for plain text. A trapped request gets two lines: `request` when it arrives, and `request done` with the status, bytes sent, time held and the kind of instruction it carried. SSH logins, commands and session ends, sent alerts, store errors and a full trap are logged too. Every line about an attacker has their `ip`: behind a proxy, the address the proxy reports, if the proxy is in `trusted_proxies`. Passwords are never logged, only user names.
 
 ## Footprint
 
