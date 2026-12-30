@@ -23,6 +23,13 @@ const usage = `slow_cooker is a trap that wastes the time of attacking agents.
   slow_cooker caddy inline   print a Caddy matcher that sends bait paths to the trap
   slow_cooker caddy decide   print a Caddy snippet that asks the trap about every request
 
+  slow_cooker stats          print totals from the running server
+  slow_cooker agents         print caught clients, newest first
+  slow_cooker events         print what they did, newest first
+
+The last three print JSON. agents and events take -limit and -after,
+and events takes -agent <id>. They contain text written by attackers.
+
 Every command takes -c <file>. The default is ./slow_cooker.toml.
 `
 
@@ -55,18 +62,25 @@ func run(args []string) error {
 		"caddy inline": caddyInline,
 		"caddy decide": caddyDecide,
 	}
+	flags := flag.NewFlagSet(name, flag.ContinueOnError)
 	command := commands[name]
+	switch name {
+	case "stats", "agents", "events":
+		command = query(name, flags)
+	}
 	if command == nil {
 		fmt.Fprint(os.Stderr, usage)
 		return fmt.Errorf("unknown command %q", name)
 	}
-	flags := flag.NewFlagSet(name, flag.ContinueOnError)
 	path := flags.String("c", "", "config file")
 	if err := flags.Parse(args); err != nil {
 		if errors.Is(err, flag.ErrHelp) {
 			return nil
 		}
 		return err
+	}
+	if flags.NArg() > 0 {
+		return fmt.Errorf("unexpected argument %q", flags.Arg(0))
 	}
 	if *path == "" {
 		found, err := config.Find()

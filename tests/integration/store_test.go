@@ -38,8 +38,8 @@ func TestStoresSurviveRestart(t *testing.T) {
 			}
 			tr = tracker(t, store)
 			defer tr.Close()
-			if !tr.Trapped("6.6.6.6", "bot") || tr.Stats() != (agents.Stats{Agents: 1, Hits: 1, WastedMS: 3000}) || len(tr.Events(id)) != 1 {
-				t.Errorf("after restart: %+v, %d events", tr.Stats(), len(tr.Events(id)))
+			if got := tr.Stats(); !tr.Trapped("6.6.6.6", "bot") || got.Agents != 1 || got.Hits != 1 || got.WastedMS != 3000 || len(tr.Events(id)) != 1 {
+				t.Errorf("after restart: %+v, %d events", got, len(tr.Events(id)))
 			}
 			if !tr.IsCanary(world(id).DBPassword) {
 				t.Error("leaked secrets are forgotten")

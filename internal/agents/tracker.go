@@ -5,6 +5,7 @@ package agents
 import (
 	"cmp"
 	"log/slog"
+	"maps"
 	"slices"
 	"sync"
 	"time"
@@ -59,6 +60,9 @@ type Stats struct {
 	Agents   int   `json:"agents"`
 	Hits     int64 `json:"hits"`
 	WastedMS int64 `json:"wasted_ms"`
+	// Counted since the server started, unlike the totals above.
+	Kinds map[string]int64 `json:"events_since_start"`
+	Rules map[string]int64 `json:"rules_since_start"`
 }
 
 type Store interface {
@@ -80,6 +84,8 @@ type Tracker struct {
 	events  []Event
 	hits    int64
 	wasted  int64
+	kinds   map[string]int64
+	rules   map[string]int64
 	dirty   map[string]bool
 	pending []Event
 	stop    chan struct{}
@@ -91,6 +97,7 @@ func New(secret []byte, store Store, canaries func(string) []string) (*Tracker, 
 	t := &Tracker{
 		secret: secret, store: store, canaries: canaries, OnEvent: func(Event) {},
 		agents: map[string]*Agent{}, canary: map[string]string{}, dirty: map[string]bool{},
+		kinds: map[string]int64{}, rules: map[string]int64{},
 		stop: make(chan struct{}), done: make(chan struct{}),
 	}
 	saved, events, err := store.Load()
@@ -218,6 +225,10 @@ func (t *Tracker) Record(e Event) {
 	e.ID, e.Time = NewID("evt"), time.Now()
 	e.Detail, e.Client = clip(e.Detail), clip(e.Client)
 	t.mu.Lock()
+	t.kinds[e.Kind]++
+	if e.Rule != "" && e.Kind != Login { // a login is also recorded as a request
+		t.rules[e.Rule]++
+	}
 	t.events = append(t.events, e)
 	if len(t.events) > 2*maxEvents {
 		t.events = slices.Clone(t.events[len(t.events)-maxEvents:])
@@ -268,7 +279,7 @@ func (t *Tracker) Events(agent string) []Event {
 func (t *Tracker) Stats() Stats {
 	t.mu.RLock()
 	defer t.mu.RUnlock()
-	return Stats{len(t.agents), t.hits, t.wasted}
+	return Stats{len(t.agents), t.hits, t.wasted, maps.Clone(t.kinds), maps.Clone(t.rules)}
 }
 
 func (t *Tracker) flushLoop() {

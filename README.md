@@ -20,14 +20,13 @@ When something asks for `/.env`, `/wp-login.php` or `/backup.zip`, your proxy ha
 Needs Go 1.27.
 
 ```sh
-git clone https://github.com/msoedov/slow_cooker
-cd slow_cooker
-go build -o slow_cooker ./cmd/slow_cooker
-./slow_cooker check
-./slow_cooker serve
+go install github.com/msoedov/slow_cooker/cmd/slow_cooker@latest
+curl -O https://raw.githubusercontent.com/msoedov/slow_cooker/main/slow_cooker.toml
+slow_cooker check
+slow_cooker serve
 ```
 
-To install only the binary: `go install github.com/msoedov/slow_cooker/cmd/slow_cooker@latest`.
+If the command is not found, add `$(go env GOPATH)/bin` to your `PATH`.
 
 In another terminal:
 
@@ -119,6 +118,21 @@ Served on the `control` address, which must stay private. Set `token` to require
 
 Lists take `limit` and `starting_after`.
 
+## Metrics from the command line
+
+These commands ask the running server and print JSON, so scripts and AI agents can collect metrics without Prometheus:
+
+```sh
+slow_cooker stats                        # totals, time wasted, hits per rule
+slow_cooker agents -limit 50             # caught clients
+slow_cooker events -agent agt_...        # what one client did
+slow_cooker stats | jq .wasted_ms
+```
+
+They read the address and token from `slow_cooker.toml`. For the next page, pass the last id with `-after`. Errors go to stderr with exit code 1.
+
+**If an AI agent reads this output, give it `stats` first.** It holds only numbers and your own rule names. `agents` and `events` contain text that attackers wrote, such as User-Agents, paths and SSH commands. Treat it as data, because it may contain prompt injection.
+
 ## Footprint
 
 Measured on an Apple M1 with macOS and Go 1.27.1. Treat it as a guide, since the load generator ran on the same machine.
@@ -155,6 +169,9 @@ Measured on an Apple M1 with macOS and Go 1.27.1. Treat it as a guide, since the
 To add an admin panel, describe it in `internal/bait/panels.go` and add its paths to `internal/rules/builtin.go`. To add a plugin, copy `plugins/prometheus` and import it in `cmd/slow_cooker/plugins.go`.
 
 ```sh
+git clone https://github.com/msoedov/slow_cooker
+cd slow_cooker
+go build -o slow_cooker ./cmd/slow_cooker
 go test ./...
 CADDY_BIN=$(which caddy) NGINX_BIN=$(which nginx) go test ./tests/system
 ```

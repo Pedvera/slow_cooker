@@ -4,6 +4,7 @@ package system
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"io"
 	"net"
@@ -287,6 +288,58 @@ func TestCommandLine(t *testing.T) {
 		out, err := exec.Command(binary, c.args...).CombinedOutput()
 		if (err == nil) != c.ok || !strings.Contains(string(out), c.want) {
 			t.Errorf("%v = %v %s", c.args, err, out)
+		}
+	}
+}
+
+func TestQueryCommands(t *testing.T) {
+	t.Parallel()
+	s := start(t)
+	for _, ua := range []string{"bot1", "bot2"} {
+		ask(t, "GET", "http://"+s.trap+"/.env", ua, "")
+	}
+	run := func(args ...string) map[string]any {
+		t.Helper()
+		out, err := exec.Command(binary, append(args, "-c", s.config)...).Output()
+		if err != nil {
+			t.Fatalf("%v: %v", args, err)
+		}
+		var v map[string]any
+		if err := json.Unmarshal(out, &v); err != nil {
+			t.Fatalf("%v: %v in %s", args, err, out)
+		}
+		return v
+	}
+	stats := run("stats")
+	if stats["agents"] != 2.0 || stats["events_since_start"].(map[string]any)["request"] != 2.0 || stats["rules_since_start"].(map[string]any)["env"] != 2.0 {
+		t.Errorf("stats: %v", stats)
+	}
+	page := run("agents", "-limit", "1")
+	id := page["data"].([]any)[0].(map[string]any)["id"].(string)
+	if page["has_more"] != true {
+		t.Errorf("agents: %v", page)
+	}
+	if page = run("agents", "-after", id); len(page["data"].([]any)) != 1 {
+		t.Errorf("agents after %s: %v", id, page)
+	}
+	if page = run("events", "-agent", id); len(page["data"].([]any)) != 2 {
+		t.Errorf("events: %v", page)
+	}
+	down := filepath.Join(t.TempDir(), "down.toml")
+	if err := os.WriteFile(down, []byte("control = \"127.0.0.1:1\"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	for want, args := range map[string][]string{
+		"limit must be between": {"events", "-limit", "0", "-c", s.config},
+		"is the server running": {"stats", "-c", down},
+		"unexpected argument":   {"stats", "now", "-c", s.config},
+		"not defined: -agent":   {"stats", "-agent", "x", "-c", s.config},
+	} {
+		cmd := exec.Command(binary, args...)
+		var stdout, stderr strings.Builder
+		cmd.Stdout, cmd.Stderr = &stdout, &stderr
+		if err := cmd.Run(); err == nil || stdout.Len() > 0 || !strings.Contains(stderr.String(), want) {
+			t.Errorf("%v: %v, stdout %q, stderr %q", args, err, stdout.String(), stderr.String())
 		}
 	}
 }
