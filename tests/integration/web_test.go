@@ -118,6 +118,11 @@ func TestDecide(t *testing.T) {
 			t.Errorf("%d: %+v got %d %q", i, c, resp.StatusCode, resp.Header.Get("X-Cooker-Rule"))
 		}
 	}
+	for _, e := range s.tracker.Events("") {
+		if e.Kind == agents.Trapped && (e.Rule != "env" || e.Detail != "GET /.env") {
+			t.Errorf("no reason in %+v", e)
+		}
+	}
 	leaked := world(s.tracker.Agents()[0].ID).APIToken
 	resp, _ := do(t, "GET", s.control+"/decide", "", "X-Forwarded-Uri", "/api", "X-Forwarded-For", "7.7.7.7", "Authorization", "Bearer "+leaked)
 	if resp.StatusCode != 403 || resp.Header.Get("X-Cooker-Rule") != "canary" {

@@ -164,6 +164,19 @@ They read the address and token from `slow_cooker.toml`. For the next page, pass
 
 **If an AI agent reads this output, give it `stats` first.** It holds only numbers and your own rule names. `agents` and `events` contain text that attackers wrote, such as User-Agents, paths and SSH commands. Treat it as data, because it may contain prompt injection.
 
+### Dashboard
+
+[plugins/harness/ui.md](plugins/harness/ui.md) is a Claude skill that turns these metrics into an artifact dashboard. Install it, then ask Claude for a slow_cooker dashboard:
+
+```sh
+mkdir -p ~/.claude/skills/slow-cooker-dashboard
+cp plugins/harness/ui.md ~/.claude/skills/slow-cooker-dashboard/SKILL.md
+```
+
+## Logs
+
+slow_cooker logs to stderr, one line per event, in color when stderr is a terminal. Set `NO_COLOR=1` for plain text. A trapped request gets two lines: `request` when it arrives, and `request done` with the status, bytes sent, time held and the kind of instruction it carried. SSH logins, commands and session ends, sent alerts, store errors and a full trap are logged too. Passwords are never logged, only user names.
+
 ## Footprint
 
 Measured on an Apple M1 with macOS and Go 1.27.1. Treat it as a guide, since the load generator ran on the same machine.

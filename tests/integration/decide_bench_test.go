@@ -31,7 +31,7 @@ func BenchmarkDecide(b *testing.B) {
 			stop, done := make(chan struct{}), make(chan struct{})
 			if flood {
 				for i := range 50_000 {
-					tr.Trap("6.6.6.6", fmt.Sprint("old", i), time.Minute)
+					tr.Trap("6.6.6.6", fmt.Sprint("old", i), time.Minute, "env", "GET /.env")
 				}
 				go func() {
 					defer close(done)
@@ -41,7 +41,7 @@ func BenchmarkDecide(b *testing.B) {
 							return
 						default:
 						}
-						tr.Trap("6.6.6.6", fmt.Sprint("new", i), time.Minute)
+						tr.Trap("6.6.6.6", fmt.Sprint("new", i), time.Minute, "env", "GET /.env")
 						if i%500 == 0 {
 							tr.Events("")
 							tr.Agents()

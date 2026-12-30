@@ -13,6 +13,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	"github.com/msoedov/slow_cooker/internal/agents"
@@ -87,7 +88,7 @@ func (g *Guard) Decide(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(http.StatusNoContent)
 		return
 	}
-	g.Tracker.Trap(ip.String(), client, g.Sticky)
+	g.Tracker.Trap(ip.String(), client, g.Sticky, id, method+" "+uri)
 	w.WriteHeader(http.StatusForbidden)
 }
 
@@ -97,6 +98,15 @@ type Trap struct {
 	ErrorRate float64
 	World     func(agentID string) bait.World
 	Lure      Lure
+	lastFull  atomic.Int64
+}
+
+// warnFull logs at most once a minute, because a full trap turns away many clients.
+func (t *Trap) warnFull(ip string) {
+	now, last := time.Now().Unix(), t.lastFull.Load()
+	if now-last >= 60 && t.lastFull.CompareAndSwap(last, now) {
+		slog.Warn("trap is full, answering 503 at once", "held", t.Pit.Held(), "ip", ip)
+	}
 }
 
 // Lure decides how often responses carry instructions for AI agents.
@@ -109,13 +119,14 @@ type Lure struct {
 }
 
 // apply rewrites a response for this hit of this agent.
-func (l Lure) apply(resp bait.Response, agent agents.Agent) bait.Response {
+// It also names the goal, or gives "none".
+func (l Lure) apply(resp bait.Response, agent agents.Agent) (bait.Response, string) {
 	if !l.Headers && !l.Body {
-		return resp
+		return resp, "none"
 	}
 	scene := l.Catalog.Scene(l.Secret, agent.ID, agent.Hits)
 	if !scene.Chance(l.Rate) {
-		return resp
+		return resp, "none"
 	}
 	if resp.Outage && l.Body {
 		resp.Status, resp.Header, resp.Body = scene.Refusal()
@@ -126,7 +137,7 @@ func (l Lure) apply(resp bait.Response, agent agents.Agent) bait.Response {
 	if l.Body && !resp.Exact {
 		resp.Body = scene.Body(resp.Header.Get("Content-Type"), resp.Body)
 	}
-	return resp
+	return resp, scene.Goal()
 }
 
 func (t *Trap) ServeHTTP(w http.ResponseWriter, r *http.Request) {
@@ -140,21 +151,22 @@ func (t *Trap) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if !t.Pit.Enter() {
+		t.warnFull(ip.String())
 		w.Header().Set("Retry-After", "60")
 		http.Error(w, "Service Unavailable", http.StatusServiceUnavailable)
 		return
 	}
 	defer t.Pit.Leave()
 
-	id := t.Tracker.Trap(ip.String(), client, t.Sticky).ID
-	agent := t.Tracker.Hit(id)
-	start := time.Now()
-	defer func() { t.Tracker.Waste(id, time.Since(start)) }()
-
 	ruleID := ""
 	if rule != nil {
 		ruleID = rule.ID
 	}
+	id := t.Tracker.Trap(ip.String(), client, t.Sticky, ruleID, r.Method+" "+r.RequestURI).ID
+	agent := t.Tracker.Hit(id)
+	start := time.Now()
+	defer func() { t.Tracker.Waste(id, time.Since(start)) }()
+
 	t.Tracker.Record(agents.Event{Kind: agents.Request, Agent: id, IP: agent.IP, Client: client, Rule: ruleID, Detail: r.Method + " " + r.RequestURI})
 	control := http.NewResponseController(w)
 	control.SetReadDeadline(start.Add(writeTimeout))
@@ -163,8 +175,16 @@ func (t *Trap) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	control.SetReadDeadline(time.Time{})
-	t.send(w, r, t.Lure.apply(t.respond(r, rule, agent, path, body), agent))
+	resp, goal := t.Lure.apply(t.respond(r, rule, agent, path, body), agent)
+	sent := int64(0)
+	defer func() {
+		slog.Info("request done", "agent", id, "ip", agent.IP, "rule", ruleID, "path", clip(r.RequestURI), "status", resp.Status,
+			"sent", sent, "held", time.Since(start).Round(time.Millisecond), "lure", goal)
+	}()
+	t.send(w, r, &resp, &sent)
 }
+
+func clip(s string) string { return s[:min(len(s), 200)] }
 
 func (t *Trap) respond(r *http.Request, rule *rules.Rule, agent agents.Agent, path string, body []byte) bait.Response {
 	secret := authSecret(r)
@@ -214,7 +234,8 @@ func (t *Trap) respond(r *http.Request, rule *rules.Rule, agent agents.Agent, pa
 	return resp
 }
 
-func (t *Trap) send(w http.ResponseWriter, r *http.Request, resp bait.Response) {
+// send writes the response slowly. It updates the status and counts the bytes for the log.
+func (t *Trap) send(w http.ResponseWriter, r *http.Request, resp *bait.Response, sent *int64) {
 	size, offset := int64(len(resp.Body)), int64(0)
 	if resp.Blob != nil {
 		size = resp.Blob.Size
@@ -232,7 +253,9 @@ func (t *Trap) send(w http.ResponseWriter, r *http.Request, resp bait.Response) 
 	control := http.NewResponseController(w)
 	write := func(p []byte) error {
 		control.SetWriteDeadline(time.Now().Add(writeTimeout))
-		if _, err := w.Write(p); err != nil {
+		n, err := w.Write(p)
+		*sent += int64(n)
+		if err != nil {
 			return err
 		}
 		return control.Flush()

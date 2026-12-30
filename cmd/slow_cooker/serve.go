@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
+	"log"
 	"log/slog"
 	"net"
 	"net/http"
@@ -13,10 +14,13 @@ import (
 	"path/filepath"
 	"time"
 
+	"golang.org/x/term"
+
 	"github.com/msoedov/slow_cooker/internal/agents"
 	"github.com/msoedov/slow_cooker/internal/alert"
 	"github.com/msoedov/slow_cooker/internal/bait"
 	"github.com/msoedov/slow_cooker/internal/config"
+	"github.com/msoedov/slow_cooker/internal/logcolor"
 	"github.com/msoedov/slow_cooker/internal/lure"
 	"github.com/msoedov/slow_cooker/internal/rules"
 	"github.com/msoedov/slow_cooker/internal/sshd"
@@ -28,6 +32,9 @@ import (
 func serve(ctx context.Context, c config.Config) error {
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
+	if os.Getenv("NO_COLOR") == "" && term.IsTerminal(int(os.Stderr.Fd())) {
+		log.SetOutput(logcolor.Writer{Out: os.Stderr})
+	}
 	if err := os.MkdirAll(c.DataDir, 0o700); err != nil {
 		return err
 	}
@@ -96,6 +103,9 @@ func serve(ctx context.Context, c config.Config) error {
 		Handler:     web.Control(&guard, pit, c.Token, routes),
 		ReadTimeout: 10 * time.Second, WriteTimeout: 30 * time.Second, MaxHeaderBytes: 64 << 10,
 	}
+	stats := tracker.Stats()
+	slog.Info("starting", "mode", c.Mode, "rules", len(set.Rules()), "traps", c.Traps, "store", c.Store.Type, "known_agents", stats.Agents,
+		"alerts", len(c.Alerts), "inject_headers", c.Inject.Headers, "inject_body", c.Inject.Body)
 	failed := make(chan error, 3)
 	for _, s := range []struct {
 		name, addr string
@@ -106,7 +116,7 @@ func serve(ctx context.Context, c config.Config) error {
 			return err
 		}
 		defer s.server.Close()
-		slog.Info("listening", "what", s.name, "addr", l.Addr().String(), "mode", c.Mode)
+		slog.Info("listening", "what", s.name, "addr", l.Addr().String())
 		go func() { failed <- s.server.Serve(l) }()
 	}
 	if c.SSH.Listen != "" && c.Mode != "observe" {
@@ -131,6 +141,8 @@ func serve(ctx context.Context, c config.Config) error {
 	}
 	select {
 	case <-ctx.Done():
+		stats := tracker.Stats()
+		slog.Info("stopping", "agents", stats.Agents, "hits", stats.Hits, "wasted", (time.Duration(stats.WastedMS) * time.Millisecond).String(), "held", pit.Held())
 		return nil
 	case err := <-failed:
 		return err
@@ -138,9 +150,7 @@ func serve(ctx context.Context, c config.Config) error {
 }
 
 func logEvent(e agents.Event) {
-	if e.Kind != agents.Request {
-		slog.Info(e.Kind, "agent", e.Agent, "ip", e.IP, "client", e.Client, "rule", e.Rule, "detail", e.Detail)
-	}
+	slog.Info(e.Kind, "agent", e.Agent, "ip", e.IP, "client", e.Client, "rule", e.Rule, "detail", e.Detail)
 }
 
 func openStore(c config.Config) (agents.Store, error) {

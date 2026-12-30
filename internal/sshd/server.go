@@ -53,6 +53,7 @@ type Server struct {
 
 func (s *Server) Serve(ctx context.Context, l net.Listener) error {
 	defer context.AfterFunc(ctx, func() { l.Close() })()
+	var lastFull time.Time
 	for {
 		conn, err := l.Accept()
 		if ctx.Err() != nil {
@@ -69,6 +70,10 @@ func (s *Server) Serve(ctx context.Context, l net.Listener) error {
 		}
 		if s.active.Add(1) > s.MaxSessions {
 			s.active.Add(-1)
+			if time.Since(lastFull) > time.Minute {
+				lastFull = time.Now()
+				slog.Warn("ssh is full, dropping connections", "sessions", s.MaxSessions, "ip", conn.RemoteAddr().String())
+			}
 			conn.Close()
 			continue
 		}
@@ -99,7 +104,7 @@ func (s *Server) handle(ctx context.Context, conn net.Conn) {
 		ServerVersion: "SSH-2.0-OpenSSH_8.9p1 Ubuntu-3ubuntu0.7",
 		MaxAuthTries:  6,
 		PasswordCallback: func(meta ssh.ConnMetadata, password []byte) (*ssh.Permissions, error) {
-			agentID = s.Tracker.Trap(ip.String(), string(meta.ClientVersion()), s.Sticky).ID
+			agentID = s.Tracker.Trap(ip.String(), string(meta.ClientVersion()), s.Sticky, "ssh", "user="+meta.User()).ID
 			a := s.Tracker.Hit(agentID)
 			known := s.Tracker.CheckCanary(agentID, string(password))
 			if known || a.LoggedIn {
@@ -113,6 +118,7 @@ func (s *Server) handle(ctx context.Context, conn net.Conn) {
 			if a.LoggedIn {
 				return nil, nil
 			}
+			slog.Info("ssh password refused", "agent", agentID, "ip", ip.String(), "user", meta.User(), "fails", a.LoginFails)
 			tarpit.Sleep(ctx, 2*s.Delay)
 			return nil, errors.New("wrong password")
 		},
@@ -129,6 +135,9 @@ func (s *Server) handle(ctx context.Context, conn net.Conn) {
 	conn.SetDeadline(time.Time{})
 	client := string(sshConn.ClientVersion())
 	s.Tracker.Record(agents.Event{Kind: agents.SSHLogin, Agent: agentID, IP: ip.String(), Client: client, Detail: "user=" + sshConn.User()})
+	defer func() {
+		slog.Info("ssh session ended", "agent", agentID, "ip", ip.String(), "held", time.Since(start).Round(time.Millisecond))
+	}()
 	// Global requests ask for port forwarding. All are refused, so nobody can use us as a proxy.
 	go ssh.DiscardRequests(requests)
 

@@ -106,7 +106,7 @@ func TestSSH(t *testing.T) {
 func TestSSHTerminal(t *testing.T) {
 	t.Parallel()
 	addr, tr := startSSH(t, 10)
-	web := tr.Trap("6.6.6.6", "bot", time.Minute).ID
+	web := tr.Trap("6.6.6.6", "bot", time.Minute, "env", "GET /.env").ID
 	c, err := dial(addr, world(web).SSHPassword)
 	if err != nil {
 		t.Fatalf("a leaked password must work at once: %v", err)

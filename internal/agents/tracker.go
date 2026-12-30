@@ -152,7 +152,8 @@ func (t *Tracker) Trapped(ip, client string) bool {
 }
 
 // Trap marks the client as an attacker for the sticky window and returns its record.
-func (t *Tracker) Trap(ip, client string, sticky time.Duration) Agent {
+// rule and detail say what gave the client away.
+func (t *Tracker) Trap(ip, client string, sticky time.Duration, rule, detail string) Agent {
 	client = clip(client)
 	id, now := fingerprint(t.secret, ip, client), time.Now()
 	t.mu.Lock()
@@ -168,7 +169,7 @@ func (t *Tracker) Trap(ip, client string, sticky time.Duration) Agent {
 	out := *a
 	t.mu.Unlock()
 	if fresh {
-		t.Record(Event{Kind: Trapped, Agent: id, IP: ip, Client: client})
+		t.Record(Event{Kind: Trapped, Agent: id, IP: ip, Client: client, Rule: rule, Detail: detail})
 	}
 	return out
 }
@@ -233,7 +234,7 @@ func (t *Tracker) Record(e Event) {
 	e.Detail, e.Client = clip(e.Detail), clip(e.Client)
 	t.mu.Lock()
 	t.kinds[e.Kind]++
-	if e.Rule != "" && e.Kind != Login { // a login is also recorded as a request
+	if e.Rule != "" && (e.Kind == Request || e.Kind == Observed) { // other kinds repeat a request
 		t.rules[e.Rule]++
 	}
 	t.events = append(t.events, e)

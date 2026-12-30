@@ -27,7 +27,7 @@ func TestStoresSurviveRestart(t *testing.T) {
 				t.Fatal(err)
 			}
 			tr := tracker(t, store)
-			id := tr.Trap("6.6.6.6", "bot", time.Hour).ID
+			id := tr.Trap("6.6.6.6", "bot", time.Hour, "env", "GET /.env").ID
 			tr.Hit(id)
 			tr.Waste(id, 3*time.Second)
 			if err := tr.Close(); err != nil {

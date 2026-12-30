@@ -98,7 +98,9 @@ func (s *Sender) work(ctx context.Context, q *queue) {
 		case e := <-q.events:
 			skipped := q.skipped.Swap(0)
 			if err := s.deliver(ctx, q.Target, e, skipped); err != nil {
-				slog.Error("alert failed", "type", q.Type, "err", err)
+				slog.Error("alert failed", "type", q.Type, "event", e.Kind, "agent", e.Agent, "err", err)
+			} else {
+				slog.Info("alert sent", "type", q.Type, "event", e.Kind, "agent", e.Agent, "skipped", skipped)
 			}
 		}
 		select {
