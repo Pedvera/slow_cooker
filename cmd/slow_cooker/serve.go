@@ -17,6 +17,7 @@ import (
 	"github.com/msoedov/slow_cooker/internal/alert"
 	"github.com/msoedov/slow_cooker/internal/bait"
 	"github.com/msoedov/slow_cooker/internal/config"
+	"github.com/msoedov/slow_cooker/internal/lure"
 	"github.com/msoedov/slow_cooker/internal/rules"
 	"github.com/msoedov/slow_cooker/internal/sshd"
 	"github.com/msoedov/slow_cooker/internal/tarpit"
@@ -39,6 +40,10 @@ func serve(ctx context.Context, c config.Config) error {
 		return err
 	}
 	trusted, err := rules.ParseNets(c.TrustedProxies)
+	if err != nil {
+		return err
+	}
+	catalog, err := lure.Load(c.Inject.Catalog)
 	if err != nil {
 		return err
 	}
@@ -81,7 +86,10 @@ func serve(ctx context.Context, c config.Config) error {
 
 	guard := web.Guard{Rules: set, Tracker: tracker, Trusted: trusted, Sticky: c.Sticky, Observe: c.Mode == "observe"}
 	trap := &http.Server{
-		Handler:           &web.Trap{Guard: guard, Pit: pit, ErrorRate: c.Tarpit.ErrorRate, World: world},
+		Handler: &web.Trap{
+			Guard: guard, Pit: pit, ErrorRate: c.Tarpit.ErrorRate, World: world,
+			Lure: web.Lure{Catalog: catalog, Secret: secret, Headers: c.Inject.Headers, Body: c.Inject.Body, Rate: c.Inject.Rate},
+		},
 		ReadHeaderTimeout: 30 * time.Second, IdleTimeout: 60 * time.Second, MaxHeaderBytes: 32 << 10,
 	}
 	control := &http.Server{

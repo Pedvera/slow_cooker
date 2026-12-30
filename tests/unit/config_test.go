@@ -27,6 +27,8 @@ func TestConfigErrors(t *testing.T) {
 		`token = "${NOT_SET_ANYWHERE}"`:                  "NOT_SET_ANYWHERE is not set",
 		"[tarpit]\nbytes_per_second = 0":                 "bytes_per_second",
 		"[tarpit]\nerror_rate = 2.0":                     "error_rate",
+		"[inject]\nrate = 1.5":                           "inject: rate",
+		"[inject]\ncatalog = [\"no.csv\"]":               "no.csv",
 		"[store]\ntype = \"sql\"":                        "store type",
 		"[store]\ntype = \"redis\"":                      "redis store needs url",
 		"[[alert]]\ntype = \"slack\"":                    "slack alert needs url",

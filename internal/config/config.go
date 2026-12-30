@@ -18,6 +18,7 @@ import (
 
 	"github.com/msoedov/slow_cooker/internal/alert"
 	"github.com/msoedov/slow_cooker/internal/bait"
+	"github.com/msoedov/slow_cooker/internal/lure"
 	"github.com/msoedov/slow_cooker/internal/rules"
 )
 
@@ -33,6 +34,7 @@ type Config struct {
 	Allow          rules.Allow               `toml:"allow"`
 	Rules          []rules.Rule              `toml:"rule"`
 	Tarpit         Tarpit                    `toml:"tarpit"`
+	Inject         Inject                    `toml:"inject"`
 	SSH            SSH                       `toml:"ssh"`
 	Store          Store                     `toml:"store"`
 	Alerts         []alert.Target            `toml:"alert"`
@@ -45,6 +47,14 @@ type Tarpit struct {
 	MaxHold        time.Duration `toml:"max_hold"`
 	ErrorRate      float64       `toml:"error_rate"`
 	MaxConnections int64         `toml:"max_connections"`
+}
+
+// Inject controls the instructions for AI agents hidden in responses.
+type Inject struct {
+	Headers bool     `toml:"headers"`
+	Body    bool     `toml:"body"`
+	Rate    float64  `toml:"rate"`
+	Catalog []string `toml:"catalog"`
 }
 
 type SSH struct {
@@ -66,6 +76,7 @@ func Default() Config {
 		Listen: "127.0.0.1:8666", Control: "127.0.0.1:8667", Mode: "trap", DataDir: "data",
 		Traps: slices.Clone(rules.SafeGroups), TrustedProxies: []string{"127.0.0.0/8", "::1"}, Sticky: 30 * time.Minute,
 		Tarpit: Tarpit{PageTime: 15 * time.Second, BytesPerSecond: 16, MaxHold: 30 * time.Minute, ErrorRate: 0.3, MaxConnections: 2000},
+		Inject: Inject{Headers: true, Body: true, Rate: 0.8},
 		SSH:    SSH{Delay: 1500 * time.Millisecond, AcceptAfter: 3, MaxSessions: 100},
 		Store:  Store{Type: "file"},
 	}
@@ -91,6 +102,11 @@ func Load(path string) (Config, error) {
 	for i := range c.Rules {
 		if err := loadBait(&c.Rules[i], dir); err != nil {
 			return c, err
+		}
+	}
+	for i, file := range c.Inject.Catalog {
+		if !filepath.IsAbs(file) {
+			c.Inject.Catalog[i] = filepath.Join(dir, file)
 		}
 	}
 	return c, c.check()
@@ -147,6 +163,12 @@ func (c *Config) check() error {
 	}
 	if t.ErrorRate < 0 || t.ErrorRate > 1 {
 		fail("tarpit: error_rate must be between 0 and 1")
+	}
+	if c.Inject.Rate < 0 || c.Inject.Rate > 1 {
+		fail("inject: rate must be between 0 and 1")
+	}
+	if _, err := lure.Load(c.Inject.Catalog); err != nil {
+		fail("inject: %w", err)
 	}
 	if c.SSH.MaxSessions < 1 {
 		fail("ssh: max_sessions must be at least 1")

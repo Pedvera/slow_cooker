@@ -16,6 +16,7 @@ import (
 
 	"github.com/msoedov/slow_cooker/internal/agents"
 	"github.com/msoedov/slow_cooker/internal/bait"
+	"github.com/msoedov/slow_cooker/internal/lure"
 	"github.com/msoedov/slow_cooker/internal/rules"
 	"github.com/msoedov/slow_cooker/internal/tarpit"
 )
@@ -94,6 +95,37 @@ type Trap struct {
 	Pit       *tarpit.Pit
 	ErrorRate float64
 	World     func(agentID string) bait.World
+	Lure      Lure
+}
+
+// Lure decides how often responses carry instructions for AI agents.
+type Lure struct {
+	Catalog lure.Catalog
+	Secret  []byte
+	Headers bool
+	Body    bool
+	Rate    float64
+}
+
+// apply rewrites a response for this hit of this agent.
+func (l Lure) apply(resp bait.Response, agent agents.Agent) bait.Response {
+	if !l.Headers && !l.Body {
+		return resp
+	}
+	scene := l.Catalog.Scene(l.Secret, agent.ID, agent.Hits)
+	if !scene.Chance(l.Rate) {
+		return resp
+	}
+	if resp.Outage && l.Body {
+		resp.Status, resp.Header, resp.Body = scene.Refusal()
+	}
+	if l.Headers {
+		scene.Headers(resp.Header)
+	}
+	if l.Body && !resp.Exact {
+		resp.Body = scene.Body(resp.Header.Get("Content-Type"), resp.Body)
+	}
+	return resp
 }
 
 func (t *Trap) ServeHTTP(w http.ResponseWriter, r *http.Request) {
@@ -130,14 +162,14 @@ func (t *Trap) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	control.SetReadDeadline(time.Time{})
-	t.send(w, r, t.respond(r, rule, agent, path, body))
+	t.send(w, r, t.Lure.apply(t.respond(r, rule, agent, path, body), agent))
 }
 
 func (t *Trap) respond(r *http.Request, rule *rules.Rule, agent agents.Agent, path string, body []byte) bait.Response {
 	secret := authSecret(r)
 	known := secret != "" && t.Tracker.CheckCanary(agent.ID, secret)
 	if rule != nil && rule.Content != nil {
-		return bait.Response{Status: 200, Header: http.Header{"Content-Type": {http.DetectContentType(rule.Content)}}, Body: rule.Content}
+		return bait.Response{Status: 200, Header: http.Header{"Content-Type": {http.DetectContentType(rule.Content)}}, Body: rule.Content, Exact: true}
 	}
 	req := bait.Request{
 		Method: r.Method, Path: path, RawPath: r.URL.Path, Body: body, Bait: "outage",

@@ -99,7 +99,7 @@ func start(t *testing.T) setup {
 	}))
 	t.Cleanup(app.Close)
 	s := setup{config: filepath.Join(t.TempDir(), "c.toml"), trap: freeAddr(t), control: freeAddr(t), app: strings.TrimPrefix(app.URL, "http://")}
-	text := fmt.Sprintf("listen = %q\ncontrol = %q\n[allow]\npath = [\"/.well-known/*\"]\n[tarpit]\npage_time = \"1s\"\nerror_rate = 0.0\n", s.trap, s.control)
+	text := fmt.Sprintf("listen = %q\ncontrol = %q\n[allow]\npath = [\"/.well-known/*\"]\n[tarpit]\npage_time = \"1s\"\nerror_rate = 0.0\n[inject]\nbody = false\nrate = 1.0\n", s.trap, s.control)
 	if err := os.WriteFile(s.config, []byte(text), 0o600); err != nil {
 		t.Fatal(err)
 	}
@@ -182,6 +182,7 @@ var decideSteps = []step{
 }
 
 // drips proves the proxy passes a slow download on instead of buffering it.
+// It also checks that injected headers reach the client.
 func drips(t *testing.T, base string) {
 	t.Helper()
 	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
@@ -193,6 +194,15 @@ func drips(t *testing.T, base string) {
 		t.Fatal(err)
 	}
 	defer resp.Body.Close()
+	extra := 0
+	for name := range resp.Header {
+		if strings.HasPrefix(name, "X-") || name == "Warning" {
+			extra++
+		}
+	}
+	if extra < 3 {
+		t.Errorf("injected headers are lost in the proxy: %v", resp.Header)
+	}
 	buf := make([]byte, 40)
 	if _, err := io.ReadFull(resp.Body, buf); err != nil || string(buf[:2]) != "PK" {
 		t.Errorf("download through the proxy: %q %v", buf, err)

@@ -30,6 +30,8 @@ type Response struct {
 	Body   []byte
 	Blob   *Blob
 	Job    bool // already a time sink, so never replaced by a random error
+	Exact  bool // the body must stay as it is
+	Outage bool // a plain refusal, which may be swapped for another one
 }
 
 func reply(status int, contentType, body string) Response {
@@ -97,6 +99,7 @@ func outage(r Request) Response {
 	}
 	out := reply(503, "text/html; charset=utf-8", "<html><head><title>503 Service Temporarily Unavailable</title></head><body><h1>Service Temporarily Unavailable</h1><p>Database failover in progress. Please retry in a moment.</p></body></html>\n")
 	out.Header.Set("Retry-After", "20")
+	out.Outage = true
 	return out
 }
 
@@ -139,6 +142,13 @@ func backup(r Request) Response {
 }
 
 func git(r Request) Response {
+	out := gitFile(r)
+	// Only the config file has comments. Extra text would break the others.
+	out.Exact = out.Status == 200 && !strings.HasSuffix(r.Path, "/config")
+	return out
+}
+
+func gitFile(r Request) Response {
 	_, file, _ := strings.Cut(r.Path, "/.git/")
 	switch file {
 	case "":

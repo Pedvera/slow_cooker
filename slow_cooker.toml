@@ -29,6 +29,16 @@ max_hold = "30m"
 error_rate = 0.3
 max_connections = 2000
 
+# Instructions for AI agents, placed in response headers and bodies. They slow
+# the agent down, send it to more bait or tell it to stop.
+[inject]
+headers = true
+body = true
+rate = 0.8 # share of responses that carry them
+# Your own lines: CSV files with a text or prompt column, and an optional goal
+# column (slow, mislead or stop).
+# catalog = ["prompts.csv"]
+
 [ssh]
 listen = "127.0.0.1:2222"
 # The address written into leaked configs. Leave it out to keep SSH unmentioned.

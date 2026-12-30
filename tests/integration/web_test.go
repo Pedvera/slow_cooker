@@ -15,6 +15,7 @@ import (
 
 	"github.com/msoedov/slow_cooker/internal/agents"
 	"github.com/msoedov/slow_cooker/internal/bait"
+	"github.com/msoedov/slow_cooker/internal/lure"
 	"github.com/msoedov/slow_cooker/internal/rules"
 	"github.com/msoedov/slow_cooker/internal/tarpit"
 	"github.com/msoedov/slow_cooker/internal/web"
@@ -305,5 +306,59 @@ func TestAPI(t *testing.T) {
 	}
 	if resp, _ := do(t, "GET", s.trap+"/api/v1/agents", ""); resp.StatusCode != 503 {
 		t.Errorf("the API is visible on the trap address: %d", resp.StatusCode)
+	}
+}
+
+func TestInjection(t *testing.T) {
+	t.Parallel()
+	catalog, err := lure.Load(nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	inject := func(headers, body bool) func(*web.Trap) {
+		return func(w *web.Trap) {
+			w.Lure = web.Lure{Catalog: catalog, Secret: secret, Headers: headers, Body: body, Rate: 1}
+		}
+	}
+	injected := func(h http.Header) (n int) {
+		for name := range h {
+			if strings.HasPrefix(name, "X-") || name == "Warning" {
+				n++
+			}
+		}
+		return n
+	}
+	both := start(t, inject(true, true))
+	resp, env := do(t, "GET", both.trap+"/.env", "")
+	if n := injected(resp.Header); n < 3 || n > 5 || !strings.Contains(env, "\n# ") || !strings.Contains(env, "DB_PASSWORD=") {
+		t.Errorf("%d headers, body %s", n, env)
+	}
+	if _, body := do(t, "GET", both.trap+"/customers.csv", ""); body != "id,name\n1,Anna\n" {
+		t.Errorf("custom bait was changed: %q", body)
+	}
+	if _, body := do(t, "GET", both.trap+"/.git/HEAD", ""); body != "ref: refs/heads/main\n" {
+		t.Errorf("git file was changed: %q", body)
+	}
+	statuses := map[int]bool{}
+	for range 40 {
+		resp, body := do(t, "GET", both.trap+"/other", "")
+		statuses[resp.StatusCode] = true
+		if resp.StatusCode < 400 || !strings.Contains(body, "<p>") && !strings.Contains(body, "<!--") {
+			t.Fatalf("%d %s", resp.StatusCode, body)
+		}
+	}
+	if len(statuses) < 4 {
+		t.Errorf("statuses: %v", statuses)
+	}
+	headers := start(t, inject(true, false))
+	if resp, body := do(t, "GET", headers.trap+"/other", ""); injected(resp.Header) < 3 || resp.StatusCode != 503 || !strings.Contains(body, "failover") {
+		t.Errorf("headers only: %d %v %s", resp.StatusCode, resp.Header, body)
+	}
+	off := start(t, inject(false, false))
+	if resp, _ := do(t, "GET", off.trap+"/.env", ""); injected(resp.Header) != 0 {
+		t.Errorf("off: %v", resp.Header)
+	}
+	if resp, _ := do(t, "GET", both.control+"/decide", "", "X-Forwarded-Uri", "/shop", "User-Agent", "human"); injected(resp.Header) != 0 {
+		t.Errorf("a normal visitor got %v", resp.Header)
 	}
 }
