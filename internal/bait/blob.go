@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"strings"
+	"time"
 )
 
 // Blob is a huge file that is computed at any offset and never stored,
@@ -33,12 +34,18 @@ func NewBlob(name string, key string) *Blob {
 	if strings.HasSuffix(name, ".sql") {
 		return &Blob{size, fillSQL}
 	}
+	if strings.HasSuffix(name, ".log") {
+		return &Blob{size, fillLog}
+	}
 	var seed [16]byte
 	copy(seed[:], key)
 	block, _ := aes.NewCipher(seed[:]) // a 16 byte key is always valid
 	header := zipHeader()
 	if strings.HasSuffix(name, "gz") {
 		header = []byte{0x1f, 0x8b, 8, 0, 0, 0, 0, 0, 0, 3}
+	}
+	if strings.HasSuffix(name, ".db") {
+		header = []byte("SQLite format 3\x00")
 	}
 	return &Blob{size, func(p []byte, off int64) {
 		clear(p)
@@ -66,14 +73,28 @@ func zipHeader() []byte {
 	return append(h, name...)
 }
 
-const sqlRow = 160
-
 func fillSQL(p []byte, off int64) {
+	fillRows(p, off, func(id int64) string {
+		return fmt.Sprintf("INSERT INTO customers VALUES (%d,'%s','user%d@example.com','$2y$10$%016x%016x');", id+1, Name(id), id+1, mix(id), mix(id+7))
+	})
+}
+
+func fillLog(p []byte, off int64) {
+	start := time.Date(2026, 1, 5, 0, 0, 0, 0, time.UTC)
+	fillRows(p, off, func(id int64) string {
+		return fmt.Sprintf("[%s] production.ERROR: Backup job %08x failed, retrying from /backup/latest.zip {\"user\":\"user%d@example.com\"}",
+			start.Add(time.Duration(id)*time.Second).Format(time.DateTime), uint32(mix(id)), id+1)
+	})
+}
+
+const rowSize = 160
+
+// fillRows writes lines of equal length, so any offset can be computed.
+func fillRows(p []byte, off int64, line func(id int64) string) {
 	for len(p) > 0 {
-		id := off / sqlRow
-		row := fmt.Sprintf("INSERT INTO customers VALUES (%d,'%s','user%d@example.com','$2y$10$%016x%016x');", id+1, Name(id), id+1, mix(id), mix(id+7))
-		row += strings.Repeat(" ", sqlRow-1-len(row)) + "\n"
-		n := copy(p, row[off%sqlRow:])
+		row := line(off / rowSize)
+		row += strings.Repeat(" ", rowSize-1-len(row)) + "\n"
+		n := copy(p, row[off%rowSize:])
 		p, off = p[n:], off+int64(n)
 	}
 }

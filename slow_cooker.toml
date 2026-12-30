@@ -9,8 +9,8 @@ control = "127.0.0.1:8667"
 mode = "trap"
 
 # Remove what you really run. These also exist, but ordinary sites use the
-# same paths: "django" (/admin), "graphql", "mcp", "guesses" (/login.php).
-traps = ["files", "wordpress", "joomla", "laravel", "spring", "phpmyadmin", "jenkins", "tomcat", "scanners", "tetris"]
+# same paths: "django" (/admin), "graphql", "mcp", "guesses" (/login.php, /test.php).
+traps = ["files", "wordpress", "joomla", "laravel", "spring", "phpmyadmin", "jenkins", "tomcat", "scanners", "tetris", "phpinfo", "apache", "llm"]
 
 # How long every request from a caught client (same IP and User-Agent) stays in the trap.
 sticky = "30m"
@@ -62,6 +62,13 @@ type = "file" # memory, file or redis
 # path = ["/old-admin/*"]
 # method = ["GET", "POST"]
 # bait = "login"
+#
+# query names a parameter the request must have, with any value.
+# [[rule]]
+# id = "debug"
+# path = ["/"]
+# query = "XDEBUG_SESSION_START"
+# bait = "phpinfo"
 
 # [[alert]]
 # type = "slack"

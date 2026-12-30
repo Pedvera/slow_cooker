@@ -30,6 +30,35 @@ func TestMatch(t *testing.T) {
 		{"GET", "/environment", "", ""},
 		{"GET", "/repo/.git/config", "", "git"},
 		{"GET", "/.github", "", ""},
+		{"GET", "/.github/copilot-instructions.md", "", ""},
+		{"GET", "/.env~", "", "env"},
+		{"GET", "/.env1", "", "env"},
+		{"GET", "/webroot/index.php/_environment", "", "env"},
+		{"GET", "/old/.git", "", "git"},
+		{"GET", "/.git.bak/config", "", "git"},
+		{"GET", "/www.git/HEAD", "", "git"},
+		{"GET", "/.git-credentials", "", "keys"},
+		{"GET", "/.gitlab-ci.yml", "", "keys"},
+		{"GET", "/.config/gcloud/application_default_credentials.json", "", "keys"},
+		{"GET", "/.svn/wc.db", "", "svn"},
+		{"GET", "/.hg/requires", "", "hg"},
+		{"GET", "/admin/phpinfo.php", "", "phpinfo"},
+		{"GET", "/phpinfo.php~", "", "phpinfo"},
+		{"GET", "/_profiler/open", "", "phpinfo"},
+		{"GET", "/blog/what-is-phpinfo", "", ""},
+		{"GET", "/server-status", "", "server_status"},
+		{"GET", "/storage/logs/laravel.log", "", "laravel_log"},
+		{"GET", "/litellm/config.yml", "", "llm_proxy"},
+		{"GET", "/litellm", "", ""},
+		{"POST", "/blog/wp-json/batch/v1", "", "wordpress"},
+		{"POST", "/wp-json/batch%2Fv1", "", "wordpress"},
+		{"POST", "/?rest_route=/batch/v1", "", "wp_query"},
+		{"GET", "/index.php?a=1&rest_route=%2Fwp%2Fv2%2Fusers", "", "wp_query"},
+		{"GET", "/?rest_routes=1", "", ""},
+		{"GET", "/?q=rest_route", "", ""},
+		{"GET", "/shop?rest_route=/", "", ""},
+		{"GET", "/config.json", "", ""},
+		{"GET", "/test.php", "", ""},
 		{"GET", "/wp-login.php", "", "wordpress"},
 		{"POST", "/wp-login.php", "", "mine"},
 		{"GET", "/api/users", "evilbot/2", "bot"},
@@ -38,7 +67,7 @@ func TestMatch(t *testing.T) {
 		{"GET", "/%zz", "", ""},
 	} {
 		got := ""
-		if r := set.Match(c.method, rules.Clean(c.uri), c.ua); r != nil {
+		if r := set.Match(c.method, rules.Clean(c.uri), rules.Query(c.uri), c.ua); r != nil {
 			got = r.ID
 		}
 		if got != c.want {
@@ -58,6 +87,8 @@ func TestCompileRejects(t *testing.T) {
 		"relative":      {{ID: "a", Path: []string{"env"}}},
 		"caddy syntax":  {{ID: "a", Path: []string{"/x } respond 1"}}},
 		"duplicate":     {{ID: "a", Path: []string{"/x"}}, {ID: "a", Path: []string{"/y"}}},
+		"query alone":   {{ID: "a", Query: "x"}},
+		"query syntax":  {{ID: "a", Path: []string{"/"}, Query: "x=1 }"}},
 		"any client":    {{ID: "a", UserAgent: []string{"*"}}},
 		"builtin clash": {{ID: "env", Path: []string{"/x"}}},
 	} {
@@ -98,6 +129,6 @@ func BenchmarkMatchMiss(b *testing.B) {
 		b.Fatal(err)
 	}
 	for b.Loop() {
-		set.Match("GET", rules.Clean("/products/42?ref=home"), "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7)")
+		set.Match("GET", rules.Clean("/products/42?ref=home"), "ref=home", "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7)")
 	}
 }

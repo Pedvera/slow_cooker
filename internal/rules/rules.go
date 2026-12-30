@@ -13,6 +13,7 @@ import (
 type Rule struct {
 	ID        string   `toml:"id"`
 	Path      []string `toml:"path"`
+	Query     string   `toml:"query"` // the name of a query parameter the request must have
 	UserAgent []string `toml:"user_agent"`
 	Method    []string `toml:"method"`
 	Bait      string   `toml:"bait"`
@@ -74,6 +75,9 @@ func Compile(custom []Rule, groups []string, allow Allow) (*Set, error) {
 			p = path.Clean(p)
 			s.exact[p] = append(s.exact[p], i)
 		}
+		if strings.Trim(r.Query, "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_-.") != "" {
+			return nil, fmt.Errorf("rule %q: query is the name of one parameter, not %q", r.ID, r.Query)
+		}
 		for _, ua := range r.UserAgent {
 			if err := checkGlob(ua); err != nil {
 				return nil, fmt.Errorf("rule %q: %w", r.ID, err)
@@ -106,12 +110,12 @@ func (s *Set) Allowed(ip netip.Addr, cleanPath string) bool {
 	return slices.ContainsFunc(s.allowPaths, func(p string) bool { return Glob(p, cleanPath) })
 }
 
-// Match returns the first rule that applies, or nil. cleanPath must come from Clean.
-func (s *Set) Match(method, cleanPath, userAgent string) *Rule {
+// Match returns the first rule that applies, or nil. cleanPath must come from Clean and query from Query.
+func (s *Set) Match(method, cleanPath, query, userAgent string) *Rule {
 	best := len(s.rules)
 	userAgent = strings.ToLower(userAgent)
 	for _, i := range s.exact[cleanPath] {
-		if i < best && s.rules[i].accepts(method, userAgent) {
+		if i < best && s.rules[i].accepts(method, query, userAgent) {
 			best = i
 		}
 	}
@@ -119,7 +123,7 @@ func (s *Set) Match(method, cleanPath, userAgent string) *Rule {
 		if g.rule >= best {
 			break
 		}
-		if Glob(g.pattern, cleanPath) && s.rules[g.rule].accepts(method, userAgent) {
+		if Glob(g.pattern, cleanPath) && s.rules[g.rule].accepts(method, query, userAgent) {
 			best = g.rule
 		}
 	}
@@ -129,7 +133,13 @@ func (s *Set) Match(method, cleanPath, userAgent string) *Rule {
 	return &s.rules[best]
 }
 
-func (r *Rule) accepts(method, userAgent string) bool {
+func (r *Rule) accepts(method, query, userAgent string) bool {
+	if r.Query != "" {
+		values, _ := url.ParseQuery(query) // a broken pair is left out, the rest still counts
+		if !values.Has(r.Query) {
+			return false
+		}
+	}
 	if len(r.Method) > 0 && !slices.ContainsFunc(r.Method, func(m string) bool { return strings.EqualFold(m, method) }) {
 		return false
 	}
@@ -146,6 +156,12 @@ func Clean(uri string) string {
 		raw = decoded
 	}
 	return strings.ToLower(path.Clean("/" + raw))
+}
+
+// Query returns the raw query string of a request URI.
+func Query(uri string) string {
+	_, query, _ := strings.Cut(uri, "?")
+	return query
 }
 
 // Glob supports a star at either end only: exact, prefix*, *suffix and *middle*.

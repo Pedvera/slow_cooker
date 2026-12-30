@@ -231,6 +231,10 @@ func TestCaddyInline(t *testing.T) {
 		{"GET", "/sub/.git/config", "bot", "", 200, "git.internal"},
 		{"GET", "/WP-LOGIN.php", "bot", "", 200, "WordPress"},
 		{"GET", "/.well-known/x", "bot", "", 200, "app"},
+		{"GET", "/.env~", "bot", "", 200, "DB_PASSWORD"},
+		{"GET", "/?rest_route=/wp/v2/users", "bot", "", 200, "slug"},
+		{"GET", "/index.php?x=1&rest_route=%2Fwp%2Fv2%2Fusers", "bot", "", 200, "slug"},
+		{"GET", "/?page=2", "human", "", 200, "app GET /"},
 	})
 	drips(t, "http://"+addr)
 }

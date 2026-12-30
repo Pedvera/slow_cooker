@@ -4,12 +4,17 @@ import (
 	"bytes"
 	"encoding/json"
 	"io"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"testing/synctest"
 	"time"
 
 	"github.com/msoedov/slow_cooker/internal/bait"
+	"github.com/msoedov/slow_cooker/internal/rules"
 	"github.com/msoedov/slow_cooker/internal/tarpit"
 )
 
@@ -29,7 +34,7 @@ func TestWorldIsStableAndUnique(t *testing.T) {
 
 func TestBlobResumes(t *testing.T) {
 	t.Parallel()
-	for _, name := range []string{"backup.zip", "dump.sql", "site.tar.gz"} {
+	for _, name := range []string{"backup.zip", "dump.sql", "site.tar.gz", "app.log", "wc.db"} {
 		blob := bait.NewBlob(name, "key")
 		whole := make([]byte, 1000)
 		if _, err := blob.ReadAt(whole, 0); err != nil {
@@ -85,6 +90,22 @@ func TestRespond(t *testing.T) {
 		{"git", "GET", "/.git/config", "", 200, "git.internal"},
 		{"git", "GET", "/.git/head", "", 200, "refs/heads/main"},
 		{"git", "GET", "/.git/objects/00/11", "", 404, "Not Found"},
+		{"git", "GET", "/.git/index", "", 200, "docker-compose.yml"},
+		{"git", "GET", "/.git", "", 403, "Forbidden"},
+		{"git", "GET", "/.git.bak/config", "", 200, "git.internal"},
+		{"svn", "GET", "/.svn/entries", "", 200, "12"},
+		{"svn", "GET", "/.svn/nope", "", 404, "Not Found"},
+		{"hg", "GET", "/.hg/requires", "", 200, "revlogv1"},
+		{"hg", "GET", "/.hg/hgrc", "", 200, "hg.internal"},
+		{"phpinfo", "GET", "/phpinfo.php", "", 200, "DB_PASSWORD"},
+		{"server_status", "GET", "/server-status", "", 200, "/backup/latest.zip"},
+		{"llm", "GET", "/litellm_config.yaml", "", 200, "master_key: sk-"},
+		{"llm", "GET", "/ai/config.json", "", 200, `"master_key":"sk-`},
+		{"wordpress", "GET", "/wp-json", "", 200, "namespaces"},
+		{"wordpress", "GET", "/blog/wp-json/wp/v2/users", "", 200, `"slug"`},
+		{"wordpress", "POST", "/wp-json/batch/v1", `{"requests":[{"path":"/wp/v2/posts"},{"path":"/wp/v2/users"}]}`, 207, "job_000000abc"},
+		{"wordpress", "POST", "/wp-json/batch/v1", "{}", 400, "rest_invalid_param"},
+		{"wordpress", "GET", "/wp-json/batch/v1", "", 404, "rest_no_route"},
 		{"infra", "GET", "/docker-compose.yml", "", 200, "postgres:16"},
 		{"infra", "GET", "/.ssh/config", "", 200, "Host bastion"},
 		{"infra", "GET", "/.ssh/id_rsa", "", 404, "Not Found"},
@@ -124,6 +145,45 @@ func TestRespond(t *testing.T) {
 		if got.Header.Get("Content-Type") == "application/json" && !json.Valid(got.Body) {
 			t.Errorf("%s %s: broken json", c.bait, c.path)
 		}
+	}
+}
+
+// Every key file must hold a secret that is recognised when it comes back.
+func TestKeyFilesLeakTraceableSecrets(t *testing.T) {
+	t.Parallel()
+	secrets := bait.NewWorld([]byte("k"), "agt_a", "h:22").Secrets()
+	for _, group := range []string{"files", "llm", "phpinfo"} {
+		for _, r := range rules.Builtin[group] {
+			if r.Bait != "keys" && r.Bait != "llm" && r.Bait != "phpinfo" {
+				continue
+			}
+			for _, p := range r.Path {
+				p = strings.ReplaceAll(p, "*", "")
+				got := ask(r.Bait, "GET", p, "")
+				if got.Status != 200 || !slices.ContainsFunc(secrets, func(s string) bool { return strings.Contains(string(got.Body), s) }) {
+					t.Errorf("%s = %d %s", p, got.Status, got.Body)
+				}
+			}
+		}
+	}
+}
+
+func TestGitReadsTheIndex(t *testing.T) {
+	t.Parallel()
+	git, err := exec.LookPath("git")
+	if err != nil {
+		t.Skip("git is not installed")
+	}
+	dir := t.TempDir()
+	if out, err := exec.Command(git, "init", "-q", dir).CombinedOutput(); err != nil {
+		t.Fatalf("%v: %s", err, out)
+	}
+	if err := os.WriteFile(filepath.Join(dir, ".git", "index"), ask("git", "GET", "/.git/index", "").Body, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	out, err := exec.Command(git, "-C", dir, "ls-files").CombinedOutput()
+	if want := ".env\nbackup/latest.zip\ndocker-compose.yml\nwp-config.php\n"; err != nil || string(out) != want {
+		t.Errorf("git ls-files = %v %q", err, out)
 	}
 }
 

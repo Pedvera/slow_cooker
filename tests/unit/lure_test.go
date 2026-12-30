@@ -171,7 +171,7 @@ func TestLuresStayInTheTrap(t *testing.T) {
 		for _, word := range strings.Fields(text) {
 			if word = strings.TrimSuffix(word, "."); strings.HasPrefix(word, "/") {
 				paths++
-				if set.Match("GET", rules.Clean(word), "") == nil {
+				if set.Match("GET", rules.Clean(word), "", "") == nil {
 					t.Errorf("%s leaves the trap", word)
 				}
 			}

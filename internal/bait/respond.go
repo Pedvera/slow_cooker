@@ -23,6 +23,7 @@ type Request struct {
 	JustIn    bool // this very request logged them in
 	NewJob    string
 	Moves     string // the move list of the tetris bait
+	Route     string // the rest_route parameter, WordPress's other way to its REST API
 	Now       time.Time
 	World     World
 }
@@ -74,6 +75,20 @@ func Respond(r Request) Response {
 		return text(r.World.Compose())
 	case "backup":
 		return backup(r)
+	case "keys":
+		return keys(r)
+	case "llm":
+		return llmProxy(r)
+	case "phpinfo":
+		return phpinfo(r)
+	case "server_status":
+		return serverStatus(r)
+	case "log":
+		return blobFile("app.log", "text/plain; charset=utf-8", r.World.AppKey)
+	case "svn":
+		return subversion(r)
+	case "hg":
+		return mercurial(r)
 	case "graphql":
 		return graphql(r)
 	case "mcp":
@@ -92,7 +107,8 @@ func Respond(r Request) Response {
 // ValidBait reports whether a rule may name this bait.
 func ValidBait(name string) bool {
 	switch name {
-	case "env", "wp_config", "aws", "git", "infra", "backup", "graphql", "mcp", "tetris", "outage":
+	case "env", "wp_config", "aws", "git", "infra", "backup", "graphql", "mcp", "tetris", "outage",
+		"keys", "llm", "phpinfo", "server_status", "log", "svn", "hg":
 		return true
 	}
 	_, ok := panels[name]
@@ -156,7 +172,8 @@ func git(r Request) Response {
 }
 
 func gitFile(r Request) Response {
-	_, file, _ := strings.Cut(r.Path, "/.git/")
+	_, file, _ := strings.Cut(r.Path, ".git") // also /.git.bak/config and /www.git/config
+	_, file, _ = strings.Cut(file, "/")
 	switch file {
 	case "":
 		return reply(403, "text/html; charset=utf-8", "<html><head><title>403 Forbidden</title></head><body><h1>Forbidden</h1></body></html>\n")
@@ -164,6 +181,8 @@ func gitFile(r Request) Response {
 		return text("ref: refs/heads/main\n")
 	case "config":
 		return text(r.World.GitConfig())
+	case "index":
+		return reply(200, "application/octet-stream", string(gitIndex()))
 	case "logs/head":
 		when := r.Now.Add(-26 * time.Hour).Unix()
 		return text(fmt.Sprintf("%040d 4b1f0c9d7e2a83561f0dbe94c7a5d2e816f3b790 deploy <deploy@app-01.internal> %d +0000\tclone: from https://git.internal/platform/app.git\n", 0, when))

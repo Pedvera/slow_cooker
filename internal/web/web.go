@@ -71,7 +71,7 @@ func (g *Guard) Decide(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	id := ""
-	if rule := g.Rules.Match(method, path, client); rule != nil {
+	if rule := g.Rules.Match(method, path, rules.Query(uri), client); rule != nil {
 		id = rule.ID
 	} else if secret := authSecret(r); secret != "" && g.Tracker.IsCanary(secret) {
 		id = "canary"
@@ -142,7 +142,7 @@ func (l Lure) apply(resp bait.Response, agent agents.Agent) (bait.Response, stri
 
 func (t *Trap) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	ip, path, client := t.clientIP(r), rules.Clean(r.URL.EscapedPath()), r.UserAgent()
-	rule := t.Rules.Match(r.Method, path, client)
+	rule := t.Rules.Match(r.Method, path, r.URL.RawQuery, client)
 	if t.Observe && rule != nil {
 		t.Tracker.Record(agents.Event{Kind: agents.Observed, IP: ip.String(), Client: client, Rule: rule.ID, Detail: r.Method + " " + r.RequestURI})
 	}
@@ -195,6 +195,7 @@ func (t *Trap) respond(r *http.Request, rule *rules.Rule, agent agents.Agent, pa
 	req := bait.Request{
 		Method: r.Method, Path: path, RawPath: r.URL.Path, Body: body, Bait: "outage",
 		NewJob: bait.JobID(time.Now(), agents.NewID("x")[2:20]), Now: time.Now(), World: t.World(agent.ID), Moves: r.URL.Query().Get("moves"),
+		Route: r.URL.Query().Get("rest_route"),
 	}
 	if rule != nil {
 		req.Bait = rule.Bait

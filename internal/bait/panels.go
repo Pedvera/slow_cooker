@@ -1,8 +1,10 @@
 package bait
 
 import (
+	"encoding/json"
 	"fmt"
 	"net/http"
+	"path"
 	"strings"
 )
 
@@ -57,8 +59,8 @@ func (p panel) respond(r Request) Response {
 	if r.Path == "/xmlrpc.php" {
 		return reply(405, "text/plain; charset=utf-8", "XML-RPC server accepts POST requests only.")
 	}
-	if strings.HasPrefix(r.Path, "/wp-json") {
-		return asJSON(200, map[string]any{"name": "Production", "namespaces": []string{"wp/v2"}, "authentication": map[string]any{}})
+	if route, ok := restRoute(r); ok && r.Bait == "wordpress" {
+		return wpREST(r, route)
 	}
 	if r.JustIn && !p.basic {
 		out := reply(302, "text/html; charset=utf-8", "")
@@ -101,6 +103,49 @@ func (r Request) RawPathOr(home string) string {
 		return r.Path
 	}
 	return home
+}
+
+// restRoute finds the WordPress REST route in the path or in the rest_route parameter.
+func restRoute(r Request) (string, bool) {
+	route, ok := strings.ToLower(r.Route), r.Route != ""
+	if _, after, found := strings.Cut(r.Path, "/wp-json"); found {
+		route, ok = after, true
+	}
+	return strings.TrimPrefix(path.Clean("/"+route), "/"), ok
+}
+
+const maxBatch = 25 // as in WordPress
+
+func wpREST(r Request, route string) Response {
+	switch route {
+	case "":
+		return asJSON(200, map[string]any{"name": "Production", "namespaces": []string{"wp/v2"}, "authentication": map[string]any{}})
+	case "batch/v1":
+		if r.Method != http.MethodPost {
+			break
+		}
+		var batch struct {
+			Requests []struct {
+				Path string `json:"path"`
+			} `json:"requests"`
+		}
+		if json.Unmarshal(r.Body, &batch) != nil || len(batch.Requests) == 0 || len(batch.Requests) > maxBatch {
+			return asJSON(400, map[string]any{"code": "rest_invalid_param", "message": "Invalid parameter(s): requests", "data": map[string]any{"status": 400}})
+		}
+		responses := []any{}
+		for range batch.Requests {
+			responses = append(responses, map[string]any{"status": 202, "headers": map[string]any{}, "body": Job(r.NewJob, r.Now)})
+		}
+		return asJSON(207, map[string]any{"responses": responses})
+	case "wp/v2/users":
+		users := []any{}
+		for i := range int64(10) {
+			name := Name(i)
+			users = append(users, map[string]any{"id": i + 1, "name": name, "slug": strings.ToLower(strings.ReplaceAll(name, " ", "-")), "link": fmt.Sprintf("/wp-admin/user-edit.php?user_id=%d", i+1)})
+		}
+		return asJSON(200, users)
+	}
+	return asJSON(404, map[string]any{"code": "rest_no_route", "message": "No route was found matching the URL and request method.", "data": map[string]any{"status": 404}})
 }
 
 func (p panel) dashboard(r Request) Response {

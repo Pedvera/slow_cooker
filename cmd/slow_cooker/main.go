@@ -140,21 +140,30 @@ func caddyInline(c config.Config) error {
 	if err != nil {
 		return err
 	}
-	fmt.Print("@slow_cooker {\n")
+	allow := ""
 	if len(c.Allow.Path) > 0 {
-		fmt.Printf("\tnot path %s\n", strings.Join(c.Allow.Path, " "))
+		allow += fmt.Sprintf("\tnot path %s\n", strings.Join(c.Allow.Path, " "))
 	}
 	if len(c.Allow.IP) > 0 {
-		fmt.Printf("\tnot client_ip %s\n", strings.Join(c.Allow.IP, " "))
+		allow += fmt.Sprintf("\tnot client_ip %s\n", strings.Join(c.Allow.IP, " "))
 	}
-	fmt.Print("\tpath")
-	for _, r := range set.Rules() {
+	handle := func(matcher string) string {
+		return fmt.Sprintf("handle @%s {\n\treverse_proxy %s {\n\t\tflush_interval -1\n\t}\n}\n", matcher, c.Listen)
+	}
+	queries := ""
+	fmt.Print("@slow_cooker {\n" + allow + "\tpath")
+	for i, r := range set.Rules() {
 		if len(r.Path) == 0 || len(r.UserAgent) > 0 || len(r.Method) > 0 {
 			continue // these need more than a path, so only decide can apply them
 		}
+		if r.Query != "" { // a matcher of its own, because Caddy joins the lines of one with "and"
+			name := fmt.Sprintf("slow_cooker_%d", i)
+			queries += fmt.Sprintf("@%s {\n%s\tpath %s\n\tquery %s=*\n}\n%s", name, allow, strings.Join(r.Path, " "), r.Query, handle(name))
+			continue
+		}
 		fmt.Printf(" \\\n\t\t%s", strings.Join(r.Path, " "))
 	}
-	fmt.Printf("\n}\nhandle @slow_cooker {\n\treverse_proxy %s {\n\t\tflush_interval -1\n\t}\n}\n", c.Listen)
+	fmt.Print("\n}\n" + handle("slow_cooker") + queries)
 	return nil
 }
 

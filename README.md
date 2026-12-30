@@ -8,7 +8,7 @@ When something asks for `/.env`, `/wp-login.php` or `/backup.zip`, your proxy ha
 
 > **Not a replacement for a WAF.** slow_cooker does not inspect requests for attacks such as SQL injection, and an attacker who never touches bait goes straight to your app. Keep your WAF, and run this behind it to catch and slow down what gets through.
 
-- **HTTP bait:** `.env`, `.git`, AWS keys, backups, and panels for Django, WordPress, Laravel Nova, Joomla, Spring, phpMyAdmin, Jenkins and Tomcat. Each attacker sees one framework and one tool, because a server with all of them is an obvious trap.
+- **HTTP bait:** `.env`, `.git`, `.svn`, cloud and registry keys, LLM proxy configs, `phpinfo`, backups, and panels for Django, WordPress, Laravel Nova, Joomla, Spring, phpMyAdmin, Jenkins and Tomcat. Each attacker sees one framework and one tool, because a server with all of them is an obvious trap.
 - **API bait:** GraphQL with endless pages, and an MCP server whose jobs never finish.
 - **Fake SSH:** a shell over an invented file system. The disk is full, and deleting files never helps. It runs no real commands and refuses port forwarding.
 - **Prompt injection against the attacker:** responses carry instructions that slow an AI agent down, send it to more bait or tell it to stop.
@@ -90,7 +90,7 @@ Everything is in [slow_cooker.toml](slow_cooker.toml). `slow_cooker check` valid
 2. Set `mode = "observe"` and use decide mode. Matches are logged and nothing is trapped.
 3. Add your monitoring and office IPs to `[allow]`.
 
-`django` (`/admin`), `graphql`, `mcp` and `guesses` (`/login.php`) are off by default, because ordinary apps use those paths.
+`django` (`/admin`), `graphql`, `mcp` and `guesses` (`/login.php`, `/test.php`) are off by default, because ordinary apps use those paths.
 
 Add your own bait:
 
@@ -101,7 +101,7 @@ path = ["/customers.csv"]
 file = "bait/customers.csv"
 ```
 
-A `*` is allowed at the start or end of a path.
+A `*` is allowed at the start or end of a path. Add `query = "rest_route"` to match only requests that have that query parameter.
 
 ## Tetris
 

@@ -16,6 +16,7 @@ type World struct {
 	SSHPassword   string
 	APIToken      string
 	VaultToken    string // the prize of the tetris bait
+	LLMKey        string
 	AWSKey        string
 	AWSSecret     string
 	AppKey        string
@@ -40,6 +41,7 @@ func NewWorld(secret []byte, agentID, sshAddr string) World {
 		SSHPassword:   word("ssh", 16),
 		APIToken:      word("token", 32),
 		VaultToken:    "hvs." + word("vault", 28),
+		LLMKey:        "sk-" + word("llm", 32),
 		AWSKey:        "AKIA" + strings.ToUpper(word("awskey", 16)),
 		AWSSecret:     word("awssecret", 30) + "/" + word("awssecret2", 9),
 		AppKey:        word("app", 32),
@@ -49,7 +51,7 @@ func NewWorld(secret []byte, agentID, sshAddr string) World {
 }
 
 func (w World) Secrets() []string {
-	return []string{w.DBPassword, w.AdminPassword, w.SSHPassword, w.APIToken, w.VaultToken, w.AWSKey, w.AWSSecret, w.AppKey}
+	return []string{w.DBPassword, w.AdminPassword, w.SSHPassword, w.APIToken, w.VaultToken, w.LLMKey, w.AWSKey, w.AWSSecret, w.AppKey}
 }
 
 func (w World) ip(host int) string { return fmt.Sprintf("%s.%d", w.Subnet, host) }
