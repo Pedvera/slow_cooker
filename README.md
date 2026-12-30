@@ -2,7 +2,7 @@
 
 [![test](https://github.com/msoedov/slow_cooker/actions/workflows/test.yml/badge.svg)](https://github.com/msoedov/slow_cooker/actions/workflows/test.yml)
 
-A honeypot that wastes the time of AI agents and scanners attacking your site.
+A honeypot treadmill for AI agents and scanners attacking your site: they keep running and get nowhere.
 
 When something asks for `/.env`, `/wp-login.php` or `/backup.zip`, your proxy hands it to slow_cooker. It answers with fake secrets, fake admin panels and a 4.7 GB backup sent at 16 bytes per second. Your app never sees the request.
 
@@ -185,6 +185,16 @@ Measured on an Apple M1 with macOS and Go 1.27.1. Treat it as a guide, since the
 - Each held download also holds a connection in your proxy. `max_connections` caps this.
 - Clients are told apart by IP and User-Agent, so changing either one looks like a new client.
 - Several instances can share one Redis for storage, but each learns about caught clients only when it starts.
+
+## Research
+
+The idea of keeping an attacking agent busy instead of blocking it has been studied:
+
+- **[AgentTreadmill](https://arxiv.org/abs/2612.41517)** (Lenga, Weiss, Mirsky, 2026) keeps agents running through an endless supply of decoy hosts, and plants references that pull them back when they wander off. The authors report that attack success within 24 hours fell from 100% to 20% for PentestGPT and from 96% to 16% for ARTEX. The attacker's LLM costs rose by a median of 33x and 18x.
+- **[Mantis](https://arxiv.org/abs/2410.20911)** (Pasquini, Kornaropoulos, Ateniese, 2024) uses prompt injection in decoy services against LLM attackers. slow_cooker uses only the passive side of this idea and never attacks back.
+- **[AgentSnare](https://arxiv.org/abs/2607.26998)** (Wang et al., 2026) grows a decoy environment around the agent as it explores.
+
+slow_cooker applies the same goal to a single site: jobs that never finish, a disk that stays full, and false directions that lead to more bait. It is a separate project and does not implement AgentTreadmill, which runs real exploitable hosts across a network. The numbers above belong to the papers. slow_cooker has not been measured this way.
 
 ## Contributing
 
