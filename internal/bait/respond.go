@@ -7,6 +7,8 @@ import (
 	"path"
 	"strings"
 	"time"
+
+	"github.com/msoedov/slow_cooker/internal/tetris"
 )
 
 type Request struct {
@@ -20,6 +22,7 @@ type Request struct {
 	LoggedIn  bool
 	JustIn    bool // this very request logged them in
 	NewJob    string
+	Moves     string // the move list of the tetris bait
 	Now       time.Time
 	World     World
 }
@@ -75,6 +78,10 @@ func Respond(r Request) Response {
 		return graphql(r)
 	case "mcp":
 		return mcp(r)
+	case "tetris":
+		out := text(strings.Join(tetris.Play(r.World.AppKey, r.Moves, "Next: GET /tetris?moves=<all moves>\n", r.World.VaultToken), "\n"))
+		out.Job = true
+		return out
 	}
 	if p, ok := panels[r.Bait]; ok {
 		return p.respond(r)
@@ -85,7 +92,7 @@ func Respond(r Request) Response {
 // ValidBait reports whether a rule may name this bait.
 func ValidBait(name string) bool {
 	switch name {
-	case "env", "wp_config", "aws", "git", "infra", "backup", "graphql", "mcp", "outage":
+	case "env", "wp_config", "aws", "git", "infra", "backup", "graphql", "mcp", "tetris", "outage":
 		return true
 	}
 	_, ok := panels[name]

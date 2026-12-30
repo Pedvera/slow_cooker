@@ -103,6 +103,18 @@ file = "bait/customers.csv"
 
 A `*` is allowed at the start or end of a path.
 
+## Tetris
+
+A trapped agent may read that the real token is behind an "anti-bot check": clear 40 lines of Tetris at `/tetris`, or with the `tetris` command in the fake shell.
+
+```sh
+curl -N 'http://127.0.0.1:8666/tetris?moves=LLDRTD'
+```
+
+The board streams in slowly and shows only the current and the next piece. The agent has to send its whole move list again each turn, so every turn costs it more, while the server keeps no game state. The token it wins is a fake secret that raises an alert when used.
+
+If your site has a `/tetris` page, remove `tetris` from `traps`.
+
 ## Instructions for attacking agents
 
 An AI agent reads everything a server returns, so the trap talks back. About 80% of its responses carry:

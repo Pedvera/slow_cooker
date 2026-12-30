@@ -231,12 +231,15 @@ func (s *session) run(ctx context.Context, w io.Writer, line string) int {
 	s.log(line)
 	out, code := s.shell.Run(ctx, line)
 	for len(out) > 0 {
-		n := min(512, len(out))
-		if _, err := io.WriteString(w, out[:n]); err != nil {
+		n, pause := min(512, len(out)), s.shell.delay/4
+		if i := strings.IndexByte(out[:n], '\f'); i >= 0 {
+			n, pause = i+1, s.shell.delay
+		}
+		if _, err := io.WriteString(w, strings.TrimSuffix(out[:n], "\f")); err != nil {
 			return code
 		}
 		out = out[n:]
-		if tarpit.Sleep(ctx, s.shell.delay/4) != nil {
+		if tarpit.Sleep(ctx, pause) != nil {
 			return code
 		}
 	}

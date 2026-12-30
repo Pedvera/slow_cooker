@@ -55,6 +55,8 @@ func TestShell(t *testing.T) {
 		{"du -sh /var/log/app", "26G", 0},
 		{"stat /etc/hosts; file /nope", "cannot statx", 1},
 		{"head -c", "", 0},
+		{"tetris", "lines 0/40", 0},
+		{"tetris LL D", "Next: tetris <all moves>", 0},
 		{"tail -n -5 /etc/hosts", "", 0},
 	} {
 		s := sshd.NewShell(sshd.NewMachine(w), 0)

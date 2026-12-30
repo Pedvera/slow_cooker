@@ -21,6 +21,7 @@ func TestMatch(t *testing.T) {
 		{"GET", "/", "Mozilla", ""},
 		{"GET", "/admin/", "Mozilla", ""},
 		{"GET", "/graphql", "Mozilla", ""},
+		{"GET", "/tetris", "Mozilla", "tetris"},
 		{"GET", "/.env", "", "env"},
 		{"GET", "/.ENV?x=1", "", "env"},
 		{"GET", "/%2eenv", "", "env"},

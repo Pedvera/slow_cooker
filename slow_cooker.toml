@@ -10,7 +10,7 @@ mode = "trap"
 
 # Remove what you really run. These also exist, but ordinary sites use the
 # same paths: "django" (/admin), "graphql", "mcp", "guesses" (/login.php).
-traps = ["files", "wordpress", "joomla", "laravel", "spring", "phpmyadmin", "jenkins", "tomcat", "scanners"]
+traps = ["files", "wordpress", "joomla", "laravel", "spring", "phpmyadmin", "jenkins", "tomcat", "scanners", "tetris"]
 
 # How long every request from a caught client (same IP and User-Agent) stays in the trap.
 sticky = "30m"

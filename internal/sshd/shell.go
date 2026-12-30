@@ -12,6 +12,7 @@ import (
 
 	"github.com/msoedov/slow_cooker/internal/bait"
 	"github.com/msoedov/slow_cooker/internal/tarpit"
+	"github.com/msoedov/slow_cooker/internal/tetris"
 )
 
 const (
@@ -300,6 +301,10 @@ func init() {
 				return strings.Join(args, " "), 0
 			}
 			return strings.Join(args, " ") + "\n", 0
+		},
+		// Session.run pauses at each form feed, so the frames play like a video.
+		"tetris": func(s *Shell, _ string, args []string, _ string) (string, int) {
+			return strings.Join(tetris.Play(s.m.world.AppKey, strings.Join(args, ""), "Next: tetris <all moves>\n", s.m.world.VaultToken), "\f"), 0
 		},
 		"which": func(_ *Shell, _ string, args []string, _ string) (string, int) {
 			var out strings.Builder

@@ -242,6 +242,29 @@ func TestDownloadIsSlowAndResumes(t *testing.T) {
 	}
 }
 
+func TestTetrisStreams(t *testing.T) {
+	t.Parallel()
+	s := start(t, func(trap *web.Trap) { trap.Pit.PageTime = 3 * time.Second })
+	begin := time.Now()
+	res, err := http.Get(s.trap + "/tetris?moves=LLD")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer res.Body.Close()
+	part := make([]byte, 4096)
+	n, err := res.Body.Read(part)
+	if err != nil || !strings.HasPrefix(string(part[:n]), "|...") || strings.Contains(string(part[:n]), "anti-bot") {
+		t.Errorf("first part = %v %q", err, part[:n])
+	}
+	rest, err := io.ReadAll(res.Body)
+	if err != nil || !strings.Contains(string(rest), "Next: GET /tetris?moves=") {
+		t.Errorf("rest = %v %q", err, rest)
+	}
+	if held := time.Since(begin); held < 2*time.Second {
+		t.Errorf("held only %v", held)
+	}
+}
+
 func TestLimits(t *testing.T) {
 	t.Parallel()
 	full := start(t, func(w *web.Trap) { w.Pit.Limit = 0 })

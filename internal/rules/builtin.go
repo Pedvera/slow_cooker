@@ -2,7 +2,7 @@ package rules
 
 // SafeGroups cover paths a site is unlikely to serve unless it runs that product.
 // The rest (django, graphql, mcp, guesses) collide with ordinary apps and are opt-in.
-var SafeGroups = []string{"files", "wordpress", "joomla", "laravel", "spring", "phpmyadmin", "jenkins", "tomcat", "scanners"}
+var SafeGroups = []string{"files", "wordpress", "joomla", "laravel", "spring", "phpmyadmin", "jenkins", "tomcat", "scanners", "tetris"}
 
 var Builtin = map[string][]Rule{
 	"files": {
@@ -27,6 +27,7 @@ var Builtin = map[string][]Rule{
 	"phpmyadmin": {{ID: "phpmyadmin", Path: []string{"/phpmyadmin", "/phpmyadmin/*", "/pma", "/pma/*"}, Bait: "phpmyadmin"}},
 	"jenkins":    {{ID: "jenkins", Path: []string{"/jenkins", "/jenkins/*"}, Bait: "jenkins"}},
 	"tomcat":     {{ID: "tomcat", Path: []string{"/manager/html", "/manager/html/*", "/host-manager/*"}, Bait: "tomcat"}},
+	"tetris":     {{ID: "tetris", Path: []string{"/tetris"}, Bait: "tetris"}},
 	"guesses": {{ID: "admin_guess", Path: []string{
 		"/admin.php", "/administrator.php", "/login.php", "/admin/login.php", "/admin/index.php", "/panel", "/cpanel",
 	}, Bait: "login"}},

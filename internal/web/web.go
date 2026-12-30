@@ -194,7 +194,7 @@ func (t *Trap) respond(r *http.Request, rule *rules.Rule, agent agents.Agent, pa
 	}
 	req := bait.Request{
 		Method: r.Method, Path: path, RawPath: r.URL.Path, Body: body, Bait: "outage",
-		NewJob: bait.JobID(time.Now(), agents.NewID("x")[2:20]), Now: time.Now(), World: t.World(agent.ID),
+		NewJob: bait.JobID(time.Now(), agents.NewID("x")[2:20]), Now: time.Now(), World: t.World(agent.ID), Moves: r.URL.Query().Get("moves"),
 	}
 	if rule != nil {
 		req.Bait = rule.Bait
