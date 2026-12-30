@@ -11,12 +11,15 @@ import (
 	"strings"
 	"syscall"
 
+	slowcooker "github.com/msoedov/slow_cooker"
 	"github.com/msoedov/slow_cooker/internal/config"
 	"github.com/msoedov/slow_cooker/internal/rules"
 	"github.com/msoedov/slow_cooker/plugins"
 )
 
 const usage = `slow_cooker is a trap that wastes the time of attacking agents.
+
+  slow_cooker create_example_toml   write slow_cooker.toml here, never over an existing file
 
   slow_cooker serve          start the trap
   slow_cooker check          validate the config
@@ -30,7 +33,7 @@ const usage = `slow_cooker is a trap that wastes the time of attacking agents.
 The last three print JSON. agents and events take -limit and -after,
 and events takes -agent <id>. They contain text written by attackers.
 
-Every command takes -c <file>. The default is ./slow_cooker.toml.
+The other commands take -c <file>. The default is ./slow_cooker.toml.
 `
 
 func main() {
@@ -46,6 +49,12 @@ func run(args []string) error {
 		return nil
 	}
 	name, args := args[0], args[1:]
+	if name == "create_example_toml" {
+		if len(args) > 0 {
+			return fmt.Errorf("unexpected argument %q", args[0])
+		}
+		return createExample()
+	}
 	if name == "caddy" {
 		if len(args) == 0 {
 			return errors.New("use: slow_cooker caddy inline, or slow_cooker caddy decide")
@@ -99,6 +108,22 @@ func run(args []string) error {
 		}
 	}
 	return command(c)
+}
+
+func createExample() error {
+	const name = "slow_cooker.toml"
+	f, err := os.OpenFile(name, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600) // it may hold a token
+	if errors.Is(err, os.ErrExist) {
+		return fmt.Errorf("%s already exists, so nothing was changed", name)
+	}
+	if err != nil {
+		return err
+	}
+	if _, err := f.Write(slowcooker.ExampleTOML); err != nil {
+		return errors.Join(err, f.Close())
+	}
+	fmt.Println("wrote", name)
+	return f.Close()
 }
 
 func check(c config.Config) error {

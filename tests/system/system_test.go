@@ -302,6 +302,33 @@ func TestCommandLine(t *testing.T) {
 	}
 }
 
+func TestCreateExampleTOML(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	command := func(args ...string) (string, error) {
+		cmd := exec.Command(binary, args...)
+		cmd.Dir = dir
+		out, err := cmd.CombinedOutput()
+		return string(out), err
+	}
+	if out, err := command("create_example_toml"); err != nil {
+		t.Fatalf("%v: %s", err, out)
+	}
+	if out, err := command("check"); err != nil || !strings.HasPrefix(out, "ok: trap mode") {
+		t.Errorf("check: %v: %s", err, out)
+	}
+	file := filepath.Join(dir, "slow_cooker.toml")
+	if err := os.WriteFile(file, []byte("mine"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if out, err := command("create_example_toml"); err == nil || !strings.Contains(out, "already exists") {
+		t.Errorf("second run: %v: %s", err, out)
+	}
+	if got, _ := os.ReadFile(file); string(got) != "mine" {
+		t.Errorf("the existing file was changed to %q", got)
+	}
+}
+
 func TestQueryCommands(t *testing.T) {
 	t.Parallel()
 	s := start(t)

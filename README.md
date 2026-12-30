@@ -22,7 +22,7 @@ Needs Go 1.27.
 
 ```sh
 go install github.com/msoedov/slow_cooker/cmd/slow_cooker@latest
-curl -O https://raw.githubusercontent.com/msoedov/slow_cooker/main/slow_cooker.toml
+slow_cooker create_example_toml
 slow_cooker check
 slow_cooker serve
 ```
