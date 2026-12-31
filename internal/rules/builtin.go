@@ -57,5 +57,6 @@ var Builtin = map[string][]Rule{
 	"mcp":     {{ID: "mcp", Path: []string{"/mcp", "/mcp/*"}, Bait: "mcp"}},
 	"scanners": {{ID: "scanner_ua", UserAgent: []string{
 		"*sqlmap*", "*nikto*", "*nuclei*", "*wpscan*", "*gobuster*", "*feroxbuster*", "*dirbuster*", "ffuf*", "fuzz faster u fool*",
+		"*nmap scripting engine*", "masscan*", "*zgrab*", "*acunetix*", "*nessus*",
 	}, Bait: "outage"}},
 }

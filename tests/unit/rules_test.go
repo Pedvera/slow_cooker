@@ -64,6 +64,15 @@ func TestMatch(t *testing.T) {
 		{"GET", "/api/users", "evilbot/2", "bot"},
 		{"GET", "/api/users", "Mozilla", ""},
 		{"GET", "/about", "sqlmap/1.8", "scanner_ua"},
+		{"GET", "/", "Mozilla/5.0 (compatible; Nmap Scripting Engine; https://nmap.org/book/nse.html)", "scanner_ua"},
+		{"GET", "/", "masscan/1.3 (https://github.com/robertdavidgraham/masscan)", "scanner_ua"},
+		{"GET", "/", "Mozilla/5.0 (compatible; zgrab/0.x; +https://github.com/zmap/zgrab2)", "scanner_ua"},
+		{"GET", "/", "Mozilla/5.0 (compatible; Acunetix 15.5; https://www.acunetix.com/)", "scanner_ua"},
+		{"GET", "/", "Nessus/10.6.0", "scanner_ua"},
+		{"GET", "/", "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36", ""},
+		{"GET", "/", "Mozilla/5.0 (X11; Linux x86_64; rv:133.0) Gecko/20100101 Firefox/133.0", ""},
+		{"GET", "/", "Mozilla/5.0 (compatible; Googlebot/2.1; +http://www.google.com/bot.html)", ""},
+		{"GET", "/", "Mozilla/5.0 (Macintosh; Intel Mac OS X 14_5) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.5 Safari/605.1.15", ""},
 		{"GET", "/%zz", "", ""},
 	} {
 		got := ""
