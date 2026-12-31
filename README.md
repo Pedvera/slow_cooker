@@ -13,7 +13,7 @@ When something asks for `/.env`, `/wp-login.php` or `/backup.zip`, your proxy ha
 - **Fake SSH:** a shell over an invented file system. The disk is full, and deleting files never helps. It runs no real commands and refuses port forwarding.
 - **Prompt injection against the attacker:** responses carry instructions that slow an AI agent down, send it to more bait or tell it to stop.
 - **Traceable secrets:** every attacker gets different passwords. When one is used from another IP, the two are linked.
-- **Alerts:** Slack, Telegram or any webhook.
+- **Alerts:** Slack, Telegram, Discord or any webhook.
 - **Storage:** memory, file or Redis.
 
 ## Quick start

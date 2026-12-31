@@ -80,6 +80,10 @@ type = "file" # memory, file or redis
 # chat = "${TELEGRAM_CHAT}"
 #
 # [[alert]]
+# type = "discord"
+# url = "${DISCORD_WEBHOOK_URL}"
+#
+# [[alert]]
 # type = "webhook"
 # url = "https://example.com/hook"
 # events = ["trapped", "canary_reused", "ssh_login", "ssh_command"]
