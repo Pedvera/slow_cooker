@@ -9,8 +9,8 @@ control = "127.0.0.1:8667"
 mode = "trap"
 
 # Remove what you really run. These also exist, but ordinary sites use the
-# same paths: "django" (/admin), "graphql", "mcp", "guesses" (/login.php, /test.php).
-traps = ["files", "wordpress", "joomla", "laravel", "spring", "phpmyadmin", "jenkins", "tomcat", "scanners", "tetris", "phpinfo", "apache", "llm"]
+# same paths: "django" (/admin), "drupal" (/user/login), "graphql", "mcp", "guesses" (/login.php, /test.php).
+traps = ["files", "wordpress", "joomla", "laravel", "spring", "phpmyadmin", "grafana", "jenkins", "tomcat", "scanners", "tetris", "phpinfo", "apache", "llm"]
 
 # How long every request from a caught client (same IP and User-Agent) stays in the trap.
 sticky = "30m"
