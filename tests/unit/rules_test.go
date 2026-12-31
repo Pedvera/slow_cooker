@@ -39,6 +39,8 @@ func TestMatch(t *testing.T) {
 		{"GET", "/www.git/HEAD", "", "git"},
 		{"GET", "/.git-credentials", "", "keys"},
 		{"GET", "/.gitlab-ci.yml", "", "keys"},
+		{"GET", "/.npmrc", "", "keys"},
+		{"GET", "/.kube/config", "", "keys"},
 		{"GET", "/.config/gcloud/application_default_credentials.json", "", "keys"},
 		{"GET", "/.svn/wc.db", "", "svn"},
 		{"GET", "/.hg/requires", "", "hg"},
