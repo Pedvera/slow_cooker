@@ -32,6 +32,7 @@ func TestConfigErrors(t *testing.T) {
 		"[store]\ntype = \"sql\"":                        "store type",
 		"[store]\ntype = \"redis\"":                      "redis store needs url",
 		"[[alert]]\ntype = \"slack\"":                    "slack alert needs url",
+		"[[alert]]\ntype = \"discord\"":                  "discord alert needs url",
 		"[[alert]]\ntype = \"fax\"":                      "unknown alert type",
 		"[[rule]]\nid=\"a\"\npath=[\"/a\"]":              "unknown bait",
 		"[[rule]]\nid=\"a\"\npath=[\"/a\"]\nfile=\"no\"": "no such file",

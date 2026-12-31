@@ -38,8 +38,12 @@ func (t Target) Validate() error {
 		if t.Token == "" || t.Chat == "" {
 			return errors.New("telegram alert needs token and chat")
 		}
+	case "discord":
+		if t.URL == "" {
+			return errors.New("discord alert needs url")
+		}
 	default:
-		return fmt.Errorf("unknown alert type %q, use slack, telegram or webhook", t.Type)
+		return fmt.Errorf("unknown alert type %q, use slack, telegram, discord or webhook", t.Type)
 	}
 	known := []string{agents.Observed, agents.Trapped, agents.Request, agents.Login, agents.Canary, agents.SSHLogin, agents.SSHCommand}
 	for _, e := range t.Events {
@@ -169,6 +173,13 @@ func message(t Target, e agents.Event, skipped int64) (string, any) {
 	}
 	if skipped > 0 {
 		text += fmt.Sprintf("\n%d earlier alerts were skipped", skipped)
+	}
+	if t.Type == "discord" {
+		// The attacker controls parts of the text, so mentions must stay disabled.
+		return t.URL, map[string]any{
+			"content":          text,
+			"allowed_mentions": map[string]any{"parse": []string{}},
+		}
 	}
 	if t.Type == "telegram" {
 		base := t.URL

@@ -20,6 +20,7 @@ func TestAlerts(t *testing.T) {
 	}{
 		{alert.Target{Type: "slack"}, "/", `\u0026lt;!channel\u0026gt;`},
 		{alert.Target{Type: "telegram", Token: "T", Chat: "42"}, "/botT/sendMessage", `"chat_id":"42"`},
+		{alert.Target{Type: "discord"}, "/", `"allowed_mentions":{"parse":[]}`},
 		{alert.Target{Type: "webhook"}, "/", `"kind":"trapped"`},
 	} {
 		t.Run(c.target.Type, func(t *testing.T) {
