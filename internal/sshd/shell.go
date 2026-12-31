@@ -487,11 +487,50 @@ func rm(s *Shell, flags string, args []string, _ string) (string, int) {
 	return out.String(), code
 }
 
-func df(_ *Shell, flags string, _ []string, _ string) (string, int) {
-	if strings.Contains(flags, "h") {
-		return "Filesystem      Size  Used Avail Use% Mounted on\n/dev/nvme0n1p1   39G   39G     0 100% /\ntmpfs           796M  1.1M  795M   1% /run\n", 0
+func df(s *Shell, flags string, args []string, _ string) (string, int) {
+	header := "Filesystem     1K-blocks     Used Available Use% Mounted on\n"
+	rows := []string{
+		"/dev/nvme0n1p1  40581564 40581564         0 100% /\n",
+		"tmpfs             814564     1116    813448   1% /run\n",
 	}
-	return "Filesystem     1K-blocks     Used Available Use% Mounted on\n/dev/nvme0n1p1  40581564 40581564         0 100% /\ntmpfs             814564     1116    813448   1% /run\n", 0
+	if strings.Contains(flags, "h") {
+		header = "Filesystem      Size  Used Avail Use% Mounted on\n"
+		rows = []string{
+			"/dev/nvme0n1p1   39G   39G     0 100% /\n",
+			"tmpfs           796M  1.1M  795M   1% /run\n",
+		}
+	}
+	selected := []int{}
+	if len(args) == 0 {
+		selected = []int{0, 1}
+	}
+	var errs strings.Builder
+	code := 0
+	for _, arg := range args {
+		p := s.abs(arg)
+		switch {
+		case p == "/run" || (strings.HasPrefix(p, "/run/") && s.m.files[p] != nil):
+			selected = append(selected, 1)
+		case !strings.HasPrefix(p, "/run/") && s.m.files[p] != nil:
+			selected = append(selected, 0)
+		default:
+			fmt.Fprintf(&errs, "df: %s: No such file or directory\n", arg)
+			code = 1
+		}
+	}
+	var out strings.Builder
+	if len(selected) > 0 {
+		out.WriteString(header)
+		seen := map[int]bool{}
+		for _, i := range selected {
+			if !seen[i] {
+				seen[i] = true
+				out.WriteString(rows[i])
+			}
+		}
+	}
+	out.WriteString(errs.String())
+	return out.String(), code
 }
 
 func du(s *Shell, flags string, args []string, _ string) (string, int) {

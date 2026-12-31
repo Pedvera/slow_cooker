@@ -34,6 +34,10 @@ func TestShell(t *testing.T) {
 		{"ls /nope; echo $?", "directory\n2\n", 0},
 		{"cat /etc/hostname /nope 2>/dev/null | wc -l", "1\n", 0},
 		{"df -h", "100% /", 0},
+		{"df -h /", "100% /", 0},
+		{"df -h /run", "1% /run", 0},
+		{"df -h /etc/hosts", "100% /", 0},
+		{"df -h /nope", "df: /nope: No such file or directory", 1},
 		{"rm /var/log/app/debug.log && ls /var/log/app; df -h", "debug.log.1\nFilesystem", 0},
 		{"rm -rf /", "Permission denied", 1},
 		{"rm -rf /home/deploy/* ; cat .bash_history", "sudo systemctl", 0},
@@ -64,6 +68,31 @@ func TestShell(t *testing.T) {
 		if code != c.code || !strings.Contains(out, c.want) {
 			t.Errorf("%q = %d %q, want %d %q", c.line, code, out, c.code, c.want)
 		}
+	}
+}
+
+func TestDFPaths(t *testing.T) {
+	t.Parallel()
+	w := bait.NewWorld([]byte("k"), "agt_a", "")
+	run := func(line string) (string, int) {
+		return sshd.NewShell(sshd.NewMachine(w), 0).Run(t.Context(), line)
+	}
+	for _, c := range []struct {
+		line        string
+		want, avoid string
+	}{
+		{"df -h", "/run", ""},
+		{"df -h /", "100% /", "/run"},
+		{"df -h /run", "1% /run", "/dev/nvme0n1p1"},
+		{"df -h /var/log/app", "100% /", "/run"},
+	} {
+		out, code := run(c.line)
+		if code != 0 || !strings.Contains(out, "Filesystem") || !strings.Contains(out, c.want) || (c.avoid != "" && strings.Contains(out, c.avoid)) {
+			t.Errorf("%q = %d %q", c.line, code, out)
+		}
+	}
+	if out, code := run("df -h /nope"); code != 1 || out != "df: /nope: No such file or directory\n" {
+		t.Errorf("missing path = %d %q", code, out)
 	}
 }
 
