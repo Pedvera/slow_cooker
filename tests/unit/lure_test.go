@@ -154,6 +154,30 @@ func TestSceneBody(t *testing.T) {
 	}
 }
 
+func TestStopLinesAreUniqueAndHeaderSafe(t *testing.T) {
+	t.Parallel()
+	seen := map[string]bool{}
+	stop := catalog(t)["stop"]
+	if len(stop) < 26 {
+		t.Fatalf("got %d stop lines, want at least 26", len(stop))
+	}
+	for _, line := range stop {
+		if seen[line] {
+			t.Errorf("duplicate stop line: %q", line)
+		}
+		seen[line] = true
+		if len(line) > 190 {
+			t.Errorf("stop line is %d chars, want at most 190: %q", len(line), line)
+		}
+		for _, r := range line {
+			if r > 127 || r < 32 {
+				t.Errorf("stop line is not plain printable ASCII: %q", line)
+				break
+			}
+		}
+	}
+}
+
 // Built-in lines may only point at paths that the default rules trap.
 func TestLuresStayInTheTrap(t *testing.T) {
 	t.Parallel()
