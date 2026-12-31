@@ -154,7 +154,7 @@ func TestOneFrameworkPerAttacker(t *testing.T) {
 		path   string
 		status int
 	}{
-		{"/wp-login.php", 200}, {"/admin/", 404}, {"/administrator/", 404}, {"/phpmyadmin/", 200}, {"/jenkins/", 404},
+		{"/wp-login.php", 200}, {"/admin/", 404}, {"/administrator/", 404}, {"/phpmyadmin/", 200}, {"/grafana/login", 404}, {"/jenkins/", 404},
 		{"/wp-admin/", 200}, {"/admin.php", 200}, {"/customers.csv", 200}, {"/.well-known/x", 404}, {"/other", 503},
 	} {
 		if resp, _ := do(t, "GET", s.trap+c.path, ""); resp.StatusCode != c.status {

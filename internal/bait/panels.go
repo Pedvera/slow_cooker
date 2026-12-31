@@ -24,6 +24,8 @@ type panel struct {
 var panels = map[string]panel{
 	"django": {title: "Log in | Django site admin", kind: "framework", home: "/admin/", user: "username", pass: "password", cookie: "csrftoken",
 		extra: `<input type="hidden" name="csrfmiddlewaretoken" value="%s"><div id="site-name"><a href="/admin/">Django administration</a></div>`},
+	"drupal": {title: "Log in | Drupal", kind: "framework", home: "/user/login", user: "name", pass: "pass", cookie: "SESSdrupal",
+		extra: `<meta name="Generator" content="Drupal 10 (https://www.drupal.org)"><input type="hidden" name="form_build_id" value="form-%s">`},
 	"wordpress": {title: "Log In &lsaquo; WordPress", kind: "framework", home: "/wp-admin/", user: "log", pass: "pwd", cookie: "wordpress_test_cookie",
 		extra: `<meta name="generator" content="WordPress 6.4.2"><input type="hidden" name="testcookie" value="%s">`},
 	"laravel": {title: "Laravel Nova", kind: "framework", home: "/nova/", user: "email", pass: "password", cookie: "laravel_session",
@@ -33,6 +35,8 @@ var panels = map[string]panel{
 	"spring": {title: "Actuator", kind: "framework", home: "/actuator"},
 	"phpmyadmin": {title: "phpMyAdmin", kind: "tool", home: "/phpmyadmin/", user: "pma_username", pass: "pma_password", cookie: "phpMyAdmin",
 		extra: `<input type="hidden" name="token" value="%s"><input type="hidden" name="server" value="1">`},
+	"grafana": {title: "Grafana", kind: "tool", home: "/grafana/login", user: "user", pass: "password", cookie: "grafana_sess",
+		extra: `<meta name="generator" content="Grafana 11.3.0"><input type="hidden" name="loginHint" value="%s">`},
 	"jenkins": {title: "Sign in [Jenkins]", kind: "tool", home: "/jenkins/", user: "j_username", pass: "j_password", cookie: "JSESSIONID",
 		extra: `<input type="hidden" name="Jenkins-Crumb" value="%s">`, server: "Jetty(10.0.18)"},
 	"tomcat": {title: "Tomcat Web Application Manager", kind: "tool", home: "/manager/html", basic: true},

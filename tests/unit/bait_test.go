@@ -119,6 +119,8 @@ func TestRespond(t *testing.T) {
 		{"wordpress", "GET", "/xmlrpc.php", "", 405, "XML-RPC"},
 		{"laravel", "GET", "/nova", "", 200, "csrf-token"},
 		{"joomla", "GET", "/administrator", "", 200, "Joomla!"},
+		{"grafana", "GET", "/grafana/login", "", 200, "Grafana"},
+		{"drupal", "GET", "/user/login", "", 200, "Drupal"},
 		{"spring", "GET", "/actuator/env", "", 200, "SPRING_DATASOURCE_PASSWORD"},
 		{"spring", "GET", "/actuator/none", "", 404, "Not Found"},
 		{"phpmyadmin", "GET", "/pma", "", 200, "pma_password"},

@@ -2,7 +2,7 @@ package rules
 
 // SafeGroups cover paths a site is unlikely to serve unless it runs that product.
 // The rest (django, graphql, mcp, guesses) collide with ordinary apps and are opt-in.
-var SafeGroups = []string{"files", "wordpress", "joomla", "laravel", "spring", "phpmyadmin", "jenkins", "tomcat", "scanners", "tetris", "phpinfo", "apache", "llm"}
+var SafeGroups = []string{"files", "wordpress", "joomla", "laravel", "spring", "phpmyadmin", "grafana", "jenkins", "tomcat", "scanners", "tetris", "phpinfo", "apache", "llm"}
 
 var Builtin = map[string][]Rule{
 	"files": {
@@ -35,6 +35,7 @@ var Builtin = map[string][]Rule{
 		{ID: "laravel_log", Path: []string{"/storage/logs/*"}, Bait: "log"}},
 	"spring":     {{ID: "spring", Path: []string{"/actuator", "/actuator/*"}, Bait: "spring"}},
 	"phpmyadmin": {{ID: "phpmyadmin", Path: []string{"/phpmyadmin", "/phpmyadmin/*", "/pma", "/pma/*"}, Bait: "phpmyadmin"}},
+	"grafana":    {{ID: "grafana", Path: []string{"/grafana", "/grafana/*"}, Bait: "grafana"}},
 	"jenkins":    {{ID: "jenkins", Path: []string{"/jenkins", "/jenkins/*"}, Bait: "jenkins"}},
 	"tomcat":     {{ID: "tomcat", Path: []string{"/manager/html", "/manager/html/*", "/host-manager/*"}, Bait: "tomcat"}},
 	"tetris":     {{ID: "tetris", Path: []string{"/tetris"}, Bait: "tetris"}},
@@ -53,6 +54,7 @@ var Builtin = map[string][]Rule{
 		"/info", "/i.php", "/p.php", "/php.php", "/test.php", "/debug.php", "/server-info.php", "/server-status.php",
 	}, Bait: "phpinfo"}},
 	"django":  {{ID: "django", Path: []string{"/admin", "/admin/*"}, Bait: "django"}},
+	"drupal":  {{ID: "drupal", Path: []string{"/user/login", "/core/install.php", "/sites/default/*"}, Bait: "drupal"}},
 	"graphql": {{ID: "graphql", Path: []string{"/graphql", "/graphiql", "/api/graphql", "/v1/graphql"}, Bait: "graphql"}},
 	"mcp":     {{ID: "mcp", Path: []string{"/mcp", "/mcp/*"}, Bait: "mcp"}},
 	"scanners": {{ID: "scanner_ua", UserAgent: []string{

@@ -44,6 +44,10 @@ func TestMatch(t *testing.T) {
 		{"GET", "/.config/gcloud/application_default_credentials.json", "", "keys"},
 		{"GET", "/.svn/wc.db", "", "svn"},
 		{"GET", "/.hg/requires", "", "hg"},
+		{"GET", "/grafana/login", "", "grafana"},
+		{"GET", "/grafana", "", "grafana"},
+		{"GET", "/grafana2", "", ""},
+		{"GET", "/user/login", "", ""},
 		{"GET", "/admin/phpinfo.php", "", "phpinfo"},
 		{"GET", "/phpinfo.php~", "", "phpinfo"},
 		{"GET", "/_profiler/open", "", "phpinfo"},
@@ -112,6 +116,22 @@ func TestCompileRejects(t *testing.T) {
 	}
 	if _, err := rules.Compile(nil, nil, rules.Allow{IP: []string{"300.1.1.1"}}); err == nil {
 		t.Error("bad ip: want an error")
+	}
+}
+
+func TestDrupalIsOptIn(t *testing.T) {
+	t.Parallel()
+	set, err := rules.Compile(nil, []string{"drupal"}, rules.Allow{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for path, want := range map[string]bool{
+		"/user/login": true, "/core/install.php": true, "/sites/default/settings.php": true,
+		"/user/register": false, "/login": false,
+	} {
+		if got := set.Match("GET", rules.Clean(path), "", "Mozilla") != nil; got != want {
+			t.Errorf("%s matched = %v, want %v", path, got, want)
+		}
 	}
 }
 
