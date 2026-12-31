@@ -50,6 +50,8 @@ func newFiles(w bait.World, now time.Time) files {
 	add("/opt/scripts/sync.sh", "root", "-rwxr-xr-x", fmt.Sprintf("#!/bin/bash\ncurl -s -H 'Authorization: Bearer %s' https://vault.internal/v1/sync\n", w.APIToken), 0)
 	add("/home/deploy/.bash_history", "deploy", priv, "df -h\nsudo systemctl restart app\ntail -f /var/log/app/debug.log\npsql -h db-01.internal -U app app_production\nssh jenkins.internal\nrm /var/log/app/debug.log.1\ndf -h\naws s3 ls\nexit\n", 0)
 	add("/home/deploy/.bashrc", "deploy", rw, "export HISTSIZE=1000\nalias ll='ls -la'\n", 0)
+	dir("/home/deploy/.aws", "deploy", "drwx------")
+	dir("/home/deploy/.ssh", "deploy", "drwx------")
 	add("/home/deploy/.aws/credentials", "deploy", priv, w.AWSCredentials(), 0)
 	add("/home/deploy/.ssh/config", "deploy", priv, w.SSHConfig(), 0)
 	add("/home/deploy/.ssh/known_hosts", "deploy", rw, "", 0)
@@ -69,6 +71,13 @@ func newFiles(w bait.World, now time.Time) files {
 	for _, d := range []string{"/bin", "/usr/bin", "/usr/local", "/proc", "/dev", "/mnt", "/srv"} {
 		dir(d, "root", "drwxr-xr-x")
 	}
+	add("/proc/version", "root", rw, "Linux version 5.15.0-105-generic (buildd@lcy02-amd64-033) (gcc (Ubuntu 11.4.0-1ubuntu1~22.04) 11.4.0, GNU ld (GNU Binutils for Ubuntu) 2.38) #115-Ubuntu SMP x86_64 GNU/Linux\n", 0)
+	var cpu strings.Builder
+	for i := range 4 {
+		fmt.Fprintf(&cpu, "processor\t: %d\nvendor_id\t: GenuineIntel\nmodel name\t: Intel(R) Xeon(R) Platinum 8375C CPU @ 2.90GHz\ncpu MHz\t\t: 2900.000\ncache size\t: 49152 KB\nphysical id\t: 0\ncore id\t\t: %d\ncpu cores\t: 4\nflags\t\t: fpu vme de pse tsc msr pae mce cx8 apic sep mtrr pge mca cmov pat pse36 clflush mmx fxsr sse sse2 ss ht syscall nx pdpe1gb rdtscp lm constant_tsc rep_good nopl xtopology cpuid pni pclmulqdq ssse3 fma cx16 pcid sse4_1 sse4_2 x2apic movbe popcnt tsc_deadline_timer aes xsave avx f16c rdrand hypervisor lahf_lm fsgsbase bmi1 avx2 smep bmi2 erms invpcid rdseed adx smap clflushopt clwb xsaveopt xsavec xgetbv1 arat md_clear\n\n", i, i)
+	}
+	add("/proc/cpuinfo", "root", rw, cpu.String(), 0)
+	add("/proc/meminfo", "root", rw, "MemTotal:        8145632 kB\nMemFree:          121004 kB\nMemAvailable:     198112 kB\nBuffers:           18220 kB\nCached:           304288 kB\nSwapCached:            0 kB\nActive:          6984520 kB\nInactive:         812912 kB\nShmem:             18220 kB\nSwapTotal:             0 kB\nSwapFree:              0 kB\n", 0)
 	return fs
 }
 

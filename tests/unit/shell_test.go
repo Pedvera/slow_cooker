@@ -58,6 +58,9 @@ func TestShell(t *testing.T) {
 		{"tetris", "lines 0/40", 0},
 		{"tetris LL D", "Next: tetris <all moves>", 0},
 		{"tail -n -5 /etc/hosts", "", 0},
+		{"cat /proc/version", "Linux version 5.15.0-105-generic", 0},
+		{"cat /proc/cpuinfo", "Intel(R) Xeon(R) Platinum 8375C", 0},
+		{"cat /proc/meminfo", "MemTotal:        8145632 kB", 0},
 	} {
 		s := sshd.NewShell(sshd.NewMachine(w), 0)
 		out, code := s.Run(t.Context(), c.line)
