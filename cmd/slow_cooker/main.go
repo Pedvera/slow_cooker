@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"os"
 	"os/signal"
+	"strconv"
 	"strings"
 	"syscall"
 
@@ -168,6 +169,10 @@ func caddyInline(c config.Config) error {
 }
 
 func caddyDecide(c config.Config) error {
+	auth := ""
+	if c.Token != "" {
+		auth = "\t\t\theader_up X-Cooker-Token " + strconv.Quote(c.Token) + "\n"
+	}
 	fmt.Printf(`# Put this outside the site block, then add "import slow_cooker <app address>" inside it.
 (slow_cooker) {
 	route {
@@ -176,7 +181,7 @@ func caddyDecide(c config.Config) error {
 			rewrite /decide
 			header_up X-Forwarded-Method {method}
 			header_up X-Forwarded-Uri {uri}
-			transport http {
+%s			transport http {
 				dial_timeout 200ms
 				response_header_timeout 500ms
 			}
@@ -198,6 +203,6 @@ func caddyDecide(c config.Config) error {
 		reverse_proxy @not_asked {args[0]}
 	}
 }
-`, c.Control, c.Listen)
+`, c.Control, auth, c.Listen)
 	return nil
 }

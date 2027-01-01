@@ -113,7 +113,7 @@ func TestDecide(t *testing.T) {
 		{"/api", good, "Mozilla", "Bearer real-token", 204, ""},
 		{"", good, "Mozilla", "", 400, ""},
 	} {
-		resp, _ := do(t, "GET", s.control+"/decide", "", "X-Forwarded-Uri", c.uri, "X-Forwarded-Method", "GET", "X-Forwarded-For", c.ip, "User-Agent", c.ua, "Authorization", c.auth)
+		resp, _ := do(t, "GET", s.control+"/decide", "", "X-Forwarded-Uri", c.uri, "X-Forwarded-Method", "GET", "X-Forwarded-For", c.ip, "User-Agent", c.ua, "Authorization", c.auth, "X-Cooker-Token", "tok")
 		if resp.StatusCode != c.status || resp.Header.Get("X-Cooker-Rule") != c.rule {
 			t.Errorf("%d: %+v got %d %q", i, c, resp.StatusCode, resp.Header.Get("X-Cooker-Rule"))
 		}
@@ -124,9 +124,38 @@ func TestDecide(t *testing.T) {
 		}
 	}
 	leaked := world(s.tracker.Agents()[0].ID).APIToken
-	resp, _ := do(t, "GET", s.control+"/decide", "", "X-Forwarded-Uri", "/api", "X-Forwarded-For", "7.7.7.7", "Authorization", "Bearer "+leaked)
+	resp, _ := do(t, "GET", s.control+"/decide", "", "X-Forwarded-Uri", "/api", "X-Forwarded-For", "7.7.7.7", "Authorization", "Bearer "+leaked, "X-Cooker-Token", "tok")
 	if resp.StatusCode != 403 || resp.Header.Get("X-Cooker-Rule") != "canary" {
 		t.Errorf("a leaked token got %d", resp.StatusCode)
+	}
+}
+
+func TestDecideNeedsTokenWhenSet(t *testing.T) {
+	t.Parallel()
+	s := start(t, nil)
+	decide := func(token string) int {
+		headers := []string{"X-Forwarded-Uri", "/.env", "X-Forwarded-For", "6.6.6.6", "User-Agent", "bot"}
+		if token != "" {
+			headers = append(headers, "X-Cooker-Token", token)
+		}
+		resp, _ := do(t, "GET", s.control+"/decide", "", headers...)
+		return resp.StatusCode
+	}
+	if got := decide(""); got != 401 {
+		t.Errorf("decide without token = %d, want 401", got)
+	}
+	if got := decide("wrong"); got != 401 {
+		t.Errorf("decide with wrong token = %d, want 401", got)
+	}
+	if resp, _ := do(t, "GET", s.control+"/healthz", ""); resp.StatusCode != 204 {
+		t.Errorf("healthz without token = %d, want 204", resp.StatusCode)
+	}
+	// Authorization carries a leaked secret, so the decision token travels in its own header.
+	if got := decide("tok"); got != 403 {
+		t.Errorf("decide with token = %d, want 403", got)
+	}
+	if resp, _ := do(t, "GET", s.control+"/decide", "", "X-Forwarded-Uri", "/.env", "X-Forwarded-For", "7.7.7.7", "User-Agent", "bot", "Authorization", "Bearer tok"); resp.StatusCode != 401 {
+		t.Errorf("a bearer token was accepted on decide: %d", resp.StatusCode)
 	}
 }
 
@@ -134,7 +163,7 @@ func TestObserveNeverTraps(t *testing.T) {
 	t.Parallel()
 	s := start(t, func(w *web.Trap) { w.Observe = true })
 	for range 2 {
-		resp, _ := do(t, "GET", s.control+"/decide", "", "X-Forwarded-Uri", "/.env")
+		resp, _ := do(t, "GET", s.control+"/decide", "", "X-Forwarded-Uri", "/.env", "X-Cooker-Token", "tok")
 		if resp.StatusCode != 204 {
 			t.Errorf("got %d", resp.StatusCode)
 		}
@@ -205,10 +234,16 @@ func TestDownloadIsSlowAndResumes(t *testing.T) {
 		ctx, cancel := context.WithCancel(t.Context())
 		defer cancel()
 		req, _ := http.NewRequestWithContext(ctx, "GET", s.trap+"/backup.zip", nil)
-		req.Header.Set("Range", rng)
+		if rng != "" {
+			req.Header.Set("Range", rng)
+		}
 		resp, err := http.DefaultTransport.RoundTrip(req)
 		if err != nil {
 			t.Fatal(err)
+		}
+		defer resp.Body.Close()
+		if n == 0 {
+			return resp, ""
 		}
 		buf := make([]byte, n)
 		if _, err := io.ReadFull(resp.Body, buf); err != nil {
@@ -221,13 +256,32 @@ func TestDownloadIsSlowAndResumes(t *testing.T) {
 	if resp.StatusCode != 200 || resp.ContentLength < 4_000_000_000 || !strings.HasPrefix(whole, "PK\x03\x04") || time.Since(began) < 900*time.Millisecond {
 		t.Errorf("%d, %d bytes, %s", resp.StatusCode, resp.ContentLength, time.Since(began))
 	}
+	if resp.Header.Get("Cache-Control") != "no-store" || !strings.Contains(resp.Header.Get("X-Robots-Tag"), "noindex") || resp.Header.Get("Accept-Ranges") != "bytes" {
+		t.Errorf("headers: %v", resp.Header)
+	}
+	total := resp.ContentLength // the full backup is too big to read; use the size the server reports
 	resp, part := read("bytes=40-", 60)
-	if resp.StatusCode != 206 || part != whole[40:100] {
+	if resp.StatusCode != 206 || part != whole[40:100] || !strings.HasPrefix(resp.Header.Get("Content-Range"), "bytes 40-") || resp.Header.Get("Cache-Control") != "no-store" {
 		t.Errorf("resume = %d %q", resp.StatusCode, resp.Header.Get("Content-Range"))
 	}
-	for _, bad := range []string{"bytes=-5", "bytes=9999999999999-", "bytes=0-1,4-5", "junk"} {
-		if resp, _ := read(bad, 1); resp.StatusCode != 200 {
-			t.Errorf("%s = %d", bad, resp.StatusCode)
+	resp, part = read("bytes=40-99", 60)
+	if resp.StatusCode != 206 || part != whole[40:100] || resp.ContentLength != 60 || !regexp.MustCompile(`^bytes 40-99/\d+$`).MatchString(resp.Header.Get("Content-Range")) {
+		t.Errorf("bounded range = %d %d %q", resp.StatusCode, resp.ContentLength, resp.Header.Get("Content-Range"))
+	}
+	resp, tail := read("bytes=-5", 5)
+	if resp.StatusCode != 206 || len(tail) != 5 || resp.Header.Get("Content-Range") != fmt.Sprintf("bytes %d-%d/%d", total-5, total-1, total) {
+		t.Errorf("suffix range = %d %d %q", resp.StatusCode, len(tail), resp.Header.Get("Content-Range"))
+	}
+	resp, body := read("bytes=9999999999999-", 0)
+	if resp.StatusCode != 416 || body != "" || resp.Header.Get("Content-Range") != fmt.Sprintf("bytes */%d", total) || resp.Header.Get("Cache-Control") != "no-store" {
+		t.Errorf("past the end = %d %q %v", resp.StatusCode, resp.Header.Get("Content-Range"), resp.Header)
+	}
+	if resp, _ := read("bytes=-0", 0); resp.StatusCode != 416 {
+		t.Errorf("empty suffix = %d", resp.StatusCode)
+	}
+	for _, ignored := range []string{"bytes=0-1,4-5", "bytes=50-40", "junk", "bytes=a-b"} {
+		if resp, _ := read(ignored, 1); resp.StatusCode != 200 {
+			t.Errorf("%s = %d, want 200", ignored, resp.StatusCode)
 		}
 	}
 	deadline := time.Now().Add(5 * time.Second)
@@ -268,8 +322,8 @@ func TestTetrisStreams(t *testing.T) {
 func TestLimits(t *testing.T) {
 	t.Parallel()
 	full := start(t, func(w *web.Trap) { w.Pit.Limit = 0 })
-	if resp, _ := do(t, "GET", full.trap+"/.env", ""); resp.StatusCode != 503 || resp.Header.Get("Retry-After") != "60" {
-		t.Errorf("full pit = %d", resp.StatusCode)
+	if resp, _ := do(t, "GET", full.trap+"/.env", ""); resp.StatusCode != 503 || resp.Header.Get("Retry-After") != "60" || resp.Header.Get("Cache-Control") != "no-store" {
+		t.Errorf("full pit = %d %v", resp.StatusCode, resp.Header)
 	}
 	failing := start(t, func(w *web.Trap) { w.ErrorRate = 1 })
 	for i, want := range []int{200, 200, 200, 503} {
@@ -297,6 +351,11 @@ func TestAPI(t *testing.T) {
 	for i := range 3 {
 		do(t, "GET", s.trap+"/.env", "", "User-Agent", fmt.Sprintf("bot%d", i))
 	}
+	decide := func(uri, ip, ua string, extra ...string) *http.Response {
+		headers := append([]string{"X-Forwarded-Uri", uri, "X-Forwarded-For", ip, "User-Agent", ua, "X-Cooker-Token", "tok"}, extra...)
+		resp, _ := do(t, "GET", s.control+"/decide", "", headers...)
+		return resp
+	}
 	get := func(method, path string) (int, map[string]any) {
 		resp, body := do(t, method, s.control+path, "", "Authorization", "Bearer tok")
 		var v map[string]any
@@ -318,8 +377,19 @@ func TestAPI(t *testing.T) {
 	if _, page = get("GET", "/api/v1/events?agent="+id); len(page["data"].([]any)) != 2 {
 		t.Errorf("events: %v", page)
 	}
-	if code, a := get("POST", "/api/v1/agents/"+id+"/release"); code != 200 || a["trapped"] != false {
+	if code, a := get("POST", "/api/v1/agents/"+id+"/release"); code != 200 || a["trapped"] != false || a["released"] != true {
 		t.Errorf("release: %v", a)
+	}
+	// A released client passes decide even on a bait path, while other clients are still caught.
+	if resp := decide("/.env", "127.0.0.1", "bot1"); resp.StatusCode != 204 {
+		t.Errorf("released client got %d", resp.StatusCode)
+	}
+	if resp := decide("/.env", "127.0.0.1", "bot2"); resp.StatusCode != 403 || resp.Header.Get("X-Cooker-Rule") == "" {
+		t.Errorf("other client got %d %q", resp.StatusCode, resp.Header.Get("X-Cooker-Rule"))
+	}
+	// Reusing a leaked secret voids the grace window.
+	if resp := decide("/", "127.0.0.1", "bot1", "Authorization", "Bearer "+world(id).DBPassword); resp.StatusCode != 403 || resp.Header.Get("X-Cooker-Rule") != "canary" {
+		t.Errorf("released canary reuse got %d %q", resp.StatusCode, resp.Header.Get("X-Cooker-Rule"))
 	}
 	if _, stats := get("GET", "/api/v1/stats"); stats["agents"] != 3.0 || stats["hits"] != 3.0 {
 		t.Errorf("stats: %v", stats)
@@ -355,7 +425,7 @@ func TestInjection(t *testing.T) {
 	}
 	injected := func(h http.Header) (n int) {
 		for name := range h {
-			if strings.HasPrefix(name, "X-") || name == "Warning" {
+			if strings.HasPrefix(name, "X-") && name != "X-Robots-Tag" || name == "Warning" {
 				n++
 			}
 		}
@@ -391,7 +461,7 @@ func TestInjection(t *testing.T) {
 	if resp, _ := do(t, "GET", off.trap+"/.env", ""); injected(resp.Header) != 0 {
 		t.Errorf("off: %v", resp.Header)
 	}
-	if resp, _ := do(t, "GET", both.control+"/decide", "", "X-Forwarded-Uri", "/shop", "User-Agent", "human"); injected(resp.Header) != 0 {
+	if resp, _ := do(t, "GET", both.control+"/decide", "", "X-Forwarded-Uri", "/shop", "User-Agent", "human", "X-Cooker-Token", "tok"); injected(resp.Header) != 0 {
 		t.Errorf("a normal visitor got %v", resp.Header)
 	}
 }
