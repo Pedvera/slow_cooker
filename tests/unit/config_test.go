@@ -7,6 +7,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/msoedov/slow_cooker/internal/config"
 )
@@ -37,6 +38,7 @@ func TestConfigErrors(t *testing.T) {
 		"[[alert]]\ntype = \"discord\"":     "discord alert needs url",
 		"[[alert]]\ntype = \"fax\"":         "unknown alert type",
 		"[[rule]]\nid=\"a\"\npath=[\"/a\"]": "unknown bait",
+		"[store]\nretention = \"0s\"":       "retention must be positive",
 		`trusted_proxies = ["x"]`:           "trusted_proxies",
 	} {
 		if _, err := config.Load(write(t, text)); err == nil || !strings.Contains(err.Error(), want) {
@@ -52,7 +54,7 @@ func TestConfigErrors(t *testing.T) {
 func TestConfigEnvironment(t *testing.T) {
 	t.Setenv("COOKER_TEST_TOKEN", "s3cret")
 	c, err := config.Load(write(t, "control = \":1\"\ntoken = \"${COOKER_TEST_TOKEN}\"\nsticky = \"5m\""))
-	if err != nil || c.Token != "s3cret" || c.Sticky.Minutes() != 5 || c.Tarpit.BytesPerSecond != 16 {
+	if err != nil || c.Token != "s3cret" || c.Sticky.Minutes() != 5 || c.Tarpit.BytesPerSecond != 16 || c.Store.Retention != 30*24*time.Hour {
 		t.Fatalf("got %+v, %v", c, err)
 	}
 }

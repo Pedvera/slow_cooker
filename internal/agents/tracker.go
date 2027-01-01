@@ -4,6 +4,7 @@ package agents
 
 import (
 	"cmp"
+	"errors"
 	"log/slog"
 	"maps"
 	"slices"
@@ -16,8 +17,14 @@ const (
 	maxEvents  = 10_000
 	maxDetail  = 512
 	flushEvery = 2 * time.Second
+	pruneEvery = time.Hour
 	Retention  = 30 * 24 * time.Hour
 )
+
+// Pruner is implemented by stores that can delete expired events.
+type Pruner interface {
+	Prune(now time.Time) error
+}
 
 type Agent struct {
 	ID           string    `json:"id"`
@@ -114,6 +121,11 @@ func New(secret []byte, store Store, canaries func(string) []string) (*Tracker, 
 		t.wasted += a.WastedMS
 	}
 	t.events = events[max(0, len(events)-maxEvents):]
+	if p, ok := store.(Pruner); ok {
+		if err := p.Prune(time.Now()); err != nil {
+			slog.Warn("store prune failed", "err", err)
+		}
+	}
 	go t.flushLoop()
 	return t, nil
 }
@@ -298,10 +310,18 @@ func (t *Tracker) flushLoop() {
 	defer close(t.done)
 	tick := time.NewTicker(flushEvery)
 	defer tick.Stop()
+	prune := time.NewTicker(pruneEvery)
+	defer prune.Stop()
 	for {
 		select {
 		case <-tick.C:
 			t.flush()
+		case <-prune.C:
+			if p, ok := t.store.(Pruner); ok {
+				if err := p.Prune(time.Now()); err != nil {
+					slog.Warn("store prune failed", "err", err)
+				}
+			}
 		case <-t.stop:
 			t.flush()
 			return
@@ -327,14 +347,23 @@ func (t *Tracker) flush() {
 	if err == nil {
 		return
 	}
-	slog.Error("store write failed, will retry", "err", err)
+	retryAgents, retryEvents := true, true
+	var partial *SaveError
+	if errors.As(err, &partial) {
+		retryAgents, retryEvents = partial.Agents, partial.Events
+	}
+	slog.Error("store write failed, will retry", "err", err, "agents", retryAgents, "events", retryEvents)
 	t.mu.Lock()
 	defer t.mu.Unlock()
-	for _, a := range changed {
-		t.dirty[a.ID] = true
+	if retryAgents {
+		for _, a := range changed {
+			t.dirty[a.ID] = true
+		}
 	}
-	room := max(0, maxEvents-len(t.pending))
-	t.pending = append(events[max(0, len(events)-room):], t.pending...)
+	if retryEvents {
+		room := max(0, maxEvents-len(t.pending))
+		t.pending = append(events[max(0, len(events)-room):], t.pending...)
+	}
 }
 
 func (t *Tracker) Close() error {
