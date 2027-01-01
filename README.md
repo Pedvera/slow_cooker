@@ -151,10 +151,10 @@ Served on the `control` address, which must stay private. Set `token` to require
 
 | Request | Result |
 | --- | --- |
-| `GET /decide` | 204 pass, 403 trap. Never needs a token |
+| `GET /decide` | 204 pass, 403 trap. When `token` is set, send it in `X-Cooker-Token` |
 | `GET /api/v1/agents` | Caught clients, newest first |
 | `GET /api/v1/agents/{id}` | One client |
-| `POST /api/v1/agents/{id}/release` | Let a client out after a false alarm |
+| `POST /api/v1/agents/{id}/release` | Let a client out after a false alarm, with a grace window as long as `sticky` |
 | `GET /api/v1/events?agent={id}` | What a client did |
 | `GET /api/v1/stats` | Totals, including time wasted |
 | `GET /metrics` | Prometheus plugin |
