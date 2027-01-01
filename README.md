@@ -209,7 +209,7 @@ Measured on an Apple M1 with macOS and Go 1.27.1. Treat it as a guide, since the
 - Hitting a trap does not prove the client is an AI.
 - Each held download also holds a connection in your proxy. `max_connections` caps this.
 - Clients are told apart by IP and User-Agent, so changing either one looks like a new client.
-- Several instances can share one Redis for storage, but each learns about caught clients only when it starts.
+- Several instances can share one Redis for storage. Agents saved by one instance are published to the others, so trapped clients and canaries follow along live; file and memory stores stay per instance.
 
 ## Research
 
