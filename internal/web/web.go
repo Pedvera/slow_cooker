@@ -19,6 +19,7 @@ import (
 	"github.com/msoedov/slow_cooker/internal/agents"
 	"github.com/msoedov/slow_cooker/internal/bait"
 	"github.com/msoedov/slow_cooker/internal/lure"
+	"github.com/msoedov/slow_cooker/internal/metrics"
 	"github.com/msoedov/slow_cooker/internal/rules"
 	"github.com/msoedov/slow_cooker/internal/tarpit"
 )
@@ -151,6 +152,7 @@ func (t *Trap) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if !t.Pit.Enter() {
+		metrics.Add("trap_full", 1)
 		t.warnFull(ip.String())
 		w.Header().Set("Retry-After", "60")
 		http.Error(w, "Service Unavailable", http.StatusServiceUnavailable)

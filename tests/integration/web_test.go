@@ -16,6 +16,7 @@ import (
 	"github.com/msoedov/slow_cooker/internal/agents"
 	"github.com/msoedov/slow_cooker/internal/bait"
 	"github.com/msoedov/slow_cooker/internal/lure"
+	"github.com/msoedov/slow_cooker/internal/metrics"
 	"github.com/msoedov/slow_cooker/internal/rules"
 	"github.com/msoedov/slow_cooker/internal/tarpit"
 	"github.com/msoedov/slow_cooker/internal/web"
@@ -393,5 +394,32 @@ func TestInjection(t *testing.T) {
 	}
 	if resp, _ := do(t, "GET", both.control+"/decide", "", "X-Forwarded-Uri", "/shop", "User-Agent", "human"); injected(resp.Header) != 0 {
 		t.Errorf("a normal visitor got %v", resp.Header)
+	}
+}
+
+func TestOperationalMetrics(t *testing.T) {
+	t.Parallel()
+	full := start(t, func(w *web.Trap) { w.Pit.Limit = 0 })
+	before := metrics.Snapshot()["trap_full"]
+	if resp, _ := do(t, "GET", full.trap+"/.env", ""); resp.StatusCode != 503 {
+		t.Fatalf("full trap = %d", resp.StatusCode)
+	}
+	if got := metrics.Snapshot()["trap_full"]; got <= before {
+		t.Errorf("trap_full = %d, before %d", got, before)
+	}
+	_, body := do(t, "GET", full.control+"/metrics", "", "Authorization", "Bearer tok")
+	for _, want := range []string{
+		"# TYPE slow_cooker_alert_failed_total counter",
+		"slow_cooker_alert_failed_total ",
+		"slow_cooker_alert_skipped_total ",
+		"slow_cooker_store_errors_total ",
+		"slow_cooker_trap_full_total ",
+		"slow_cooker_ssh_sessions_total ",
+		"slow_cooker_ssh_rejected_total ",
+		"slow_cooker_ssh_active ",
+	} {
+		if !strings.Contains(body, want) {
+			t.Errorf("metrics missing %q in:\n%s", want, body)
+		}
 	}
 }
