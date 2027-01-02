@@ -85,17 +85,18 @@ type Tracker struct {
 	trapped sync.Map // agent id to time.Time
 	canary  sync.Map // secret to agent id
 
-	mu      sync.RWMutex
-	agents  map[string]*Agent
-	events  []Event
-	hits    int64
-	wasted  int64
-	kinds   map[string]int64
-	rules   map[string]int64
-	dirty   map[string]bool
-	pending []Event
-	stop    chan struct{}
-	done    chan struct{}
+	mu        sync.RWMutex
+	agents    map[string]*Agent
+	events    []Event
+	hits      int64
+	wasted    int64
+	kinds     map[string]int64
+	rules     map[string]int64
+	dirty     map[string]bool
+	pending   []Event
+	stop      chan struct{}
+	done      chan struct{}
+	stopWatch func()
 }
 
 // New loads saved state. canaries lists the fake secrets shown to an agent.
@@ -116,8 +117,48 @@ func New(secret []byte, store Store, canaries func(string) []string) (*Tracker, 
 		t.wasted += a.WastedMS
 	}
 	t.events = events[max(0, len(events)-maxEvents):]
+	if w, ok := store.(interface {
+		Watch(func(Agent)) (func(), error)
+	}); ok {
+		stop, err := w.Watch(t.merge)
+		if err != nil {
+			slog.Warn("store sync failed", "err", err)
+		} else {
+			t.stopWatch = stop
+		}
+	}
 	go t.flushLoop()
 	return t, nil
+}
+
+// merge folds an agent saved by another instance into this one. Totals only grow
+// by the difference, so replaying the same state does not double count.
+func (t *Tracker) merge(in Agent) {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	a := t.agents[in.ID]
+	if a == nil {
+		cp := in
+		t.add(&cp)
+		t.hits += int64(in.Hits)
+		t.wasted += in.WastedMS
+		return
+	}
+	if d := int64(in.Hits) - int64(a.Hits); d > 0 {
+		a.Hits = in.Hits
+		t.hits += d
+	}
+	if d := in.WastedMS - a.WastedMS; d > 0 {
+		a.WastedMS = in.WastedMS
+		t.wasted += d
+	}
+	if in.TrappedUntil.After(a.TrappedUntil) {
+		a.TrappedUntil = in.TrappedUntil
+		t.trapped.Store(a.ID, a.TrappedUntil)
+	}
+	if in.LastSeen.After(a.LastSeen) {
+		a.LastSeen = in.LastSeen
+	}
 }
 
 func (t *Tracker) add(a *Agent) {
@@ -341,6 +382,9 @@ func (t *Tracker) flush() {
 }
 
 func (t *Tracker) Close() error {
+	if t.stopWatch != nil {
+		t.stopWatch()
+	}
 	close(t.stop)
 	<-t.done
 	return t.store.Close()
