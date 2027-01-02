@@ -7,6 +7,8 @@
 			rewrite /decide
 			header_up X-Forwarded-Method {method}
 			header_up X-Forwarded-Uri {uri}
+			# When control is not on loopback, set token and let Caddy send it:
+			# header_up X-Cooker-Token {$SLOW_COOKER_TOKEN}
 			transport http {
 				dial_timeout 200ms
 				response_header_timeout 500ms

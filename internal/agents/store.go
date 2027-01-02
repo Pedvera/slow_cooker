@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
+	"log/slog"
 	"os"
 	"path/filepath"
 	"time"
@@ -134,6 +135,7 @@ func appendLines[T any](path string, items []T) error {
 const (
 	redisAgent  = "slow_cooker:agent:"
 	redisEvents = "slow_cooker:events"
+	redisSync   = "slow_cooker:sync"
 	redisWait   = 10 * time.Second
 )
 
@@ -190,6 +192,7 @@ func (r Redis) Load() ([]Agent, []Event, error) {
 func (r Redis) Save(agents []Agent, events []Event) error {
 	ctx, cancel := context.WithTimeout(context.Background(), redisWait)
 	defer cancel()
+	published := make([][]byte, 0, len(agents))
 	_, err := r.client.TxPipelined(ctx, func(p redis.Pipeliner) error {
 		for _, a := range agents {
 			data, err := json.Marshal(a)
@@ -197,6 +200,7 @@ func (r Redis) Save(agents []Agent, events []Event) error {
 				return err
 			}
 			p.Set(ctx, redisAgent+a.ID, data, Retention)
+			published = append(published, data)
 		}
 		for _, e := range events {
 			data, err := json.Marshal(e)
@@ -208,7 +212,42 @@ func (r Redis) Save(agents []Agent, events []Event) error {
 		p.LTrim(ctx, redisEvents, -maxEvents, -1)
 		return nil
 	})
-	return err
+	if err != nil {
+		return err
+	}
+	// Tell the other instances about changed agents so their traps follow along.
+	for _, data := range published {
+		if err := r.client.Publish(ctx, redisSync, data).Err(); err != nil {
+			slog.Warn("store: redis publish failed", "err", err)
+			break
+		}
+	}
+	return nil
+}
+
+// Watch calls notify for every agent another instance saves. The returned stop
+// function ends the subscription.
+func (r Redis) Watch(notify func(Agent)) (func(), error) {
+	ctx, cancel := context.WithCancel(context.Background())
+	pubsub := r.client.Subscribe(ctx, redisSync)
+	if _, err := pubsub.Receive(ctx); err != nil {
+		cancel()
+		pubsub.Close()
+		return nil, fmt.Errorf("redis subscribe: %w", err)
+	}
+	ch := pubsub.Channel()
+	go func() {
+		for msg := range ch {
+			var a Agent
+			if json.Unmarshal([]byte(msg.Payload), &a) == nil {
+				notify(a)
+			}
+		}
+	}()
+	return func() {
+		cancel()
+		pubsub.Close()
+	}, nil
 }
 
 func (r Redis) Close() error { return r.client.Close() }
