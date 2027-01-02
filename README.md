@@ -80,6 +80,8 @@ If slow_cooker is down, visitors still reach your app. A full example is in [exa
 
 If Caddy itself sits behind a CDN, set its `trusted_proxies`. Otherwise all visitors share the CDN's address.
 
+slow_cooker only reads client addresses from `X-Forwarded-For` when the proxy's address is in `trusted_proxies`, which defaults to loopback (`127.0.0.0/8`, `::1`). If your proxy runs in Docker on a bridge network, it reaches slow_cooker from the container subnet, so add that subnet (for example `172.16.0.0/12`); otherwise every visitor looks like the proxy address. Keep the trap and control ports private, and set `token` whenever `control` is not on loopback.
+
 ## Configuration
 
 Everything is in [slow_cooker.toml](slow_cooker.toml). `slow_cooker check` validates it.
@@ -151,10 +153,10 @@ Served on the `control` address, which must stay private. Set `token` to require
 
 | Request | Result |
 | --- | --- |
-| `GET /decide` | 204 pass, 403 trap. Never needs a token |
+| `GET /decide` | 204 pass, 403 trap. When `token` is set, send it in `X-Cooker-Token` |
 | `GET /api/v1/agents` | Caught clients, newest first |
 | `GET /api/v1/agents/{id}` | One client |
-| `POST /api/v1/agents/{id}/release` | Let a client out after a false alarm |
+| `POST /api/v1/agents/{id}/release` | Let a client out after a false alarm, with a grace window as long as `sticky` |
 | `GET /api/v1/events?agent={id}` | What a client did |
 | `GET /api/v1/stats` | Totals, including time wasted |
 | `GET /metrics` | Prometheus plugin |
@@ -209,7 +211,7 @@ Measured on an Apple M1 with macOS and Go 1.27.1. Treat it as a guide, since the
 - Hitting a trap does not prove the client is an AI.
 - Each held download also holds a connection in your proxy. `max_connections` caps this.
 - Clients are told apart by IP and User-Agent, so changing either one looks like a new client.
-- Several instances can share one Redis for storage, but each learns about caught clients only when it starts.
+- Several instances can share one Redis for storage. Agents saved by one instance are published to the others, so trapped clients and canaries follow along live; file and memory stores stay per instance.
 
 ## Research
 
