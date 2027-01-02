@@ -80,6 +80,8 @@ If slow_cooker is down, visitors still reach your app. A full example is in [exa
 
 If Caddy itself sits behind a CDN, set its `trusted_proxies`. Otherwise all visitors share the CDN's address.
 
+slow_cooker only reads client addresses from `X-Forwarded-For` when the proxy's address is in `trusted_proxies`, which defaults to loopback (`127.0.0.0/8`, `::1`). If your proxy runs in Docker on a bridge network, it reaches slow_cooker from the container subnet, so add that subnet (for example `172.16.0.0/12`); otherwise every visitor looks like the proxy address. Keep the trap and control ports private, and set `token` whenever `control` is not on loopback.
+
 ## Configuration
 
 Everything is in [slow_cooker.toml](slow_cooker.toml). `slow_cooker check` validates it.
