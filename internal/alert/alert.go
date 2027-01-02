@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"github.com/msoedov/slow_cooker/internal/agents"
+	"github.com/msoedov/slow_cooker/internal/metrics"
 )
 
 type Target struct {
@@ -101,7 +102,9 @@ func (s *Sender) work(ctx context.Context, q *queue) {
 			return
 		case e := <-q.events:
 			skipped := q.skipped.Swap(0)
+			metrics.Add("alert_skipped", skipped)
 			if err := s.deliver(ctx, q.Target, e, skipped); err != nil {
+				metrics.Add("alert_failed", 1)
 				slog.Error("alert failed", "type", q.Type, "event", e.Kind, "agent", e.Agent, "ip", e.IP, "err", err)
 			} else {
 				slog.Info("alert sent", "type", q.Type, "event", e.Kind, "agent", e.Agent, "ip", e.IP, "skipped", skipped)
