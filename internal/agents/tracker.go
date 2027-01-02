@@ -22,20 +22,21 @@ const (
 )
 
 type Agent struct {
-	ID           string    `json:"id"`
-	IP           string    `json:"ip"`
-	Client       string    `json:"client"`
-	FirstSeen    time.Time `json:"first_seen"`
-	LastSeen     time.Time `json:"last_seen"`
-	TrappedUntil time.Time `json:"trapped_until"`
-	Hits         int       `json:"hits"`
-	WastedMS     int64     `json:"wasted_ms"`
-	Framework    string    `json:"framework,omitempty"`
-	Tool         string    `json:"tool,omitempty"`
-	LoginFails   int       `json:"login_fails"`
-	LoggedIn     bool      `json:"logged_in"`
-	LinkedTo     []string  `json:"linked_to,omitempty"`
-	Seen         []string  `json:"seen,omitempty"` // rules this agent has hit
+	ID            string    `json:"id"`
+	IP            string    `json:"ip"`
+	Client        string    `json:"client"`
+	FirstSeen     time.Time `json:"first_seen"`
+	LastSeen      time.Time `json:"last_seen"`
+	TrappedUntil  time.Time `json:"trapped_until"`
+	Hits          int       `json:"hits"`
+	WastedMS      int64     `json:"wasted_ms"`
+	ReleasedUntil time.Time `json:"released_until,omitempty"`
+	Framework     string    `json:"framework,omitempty"`
+	Tool          string    `json:"tool,omitempty"`
+	LoginFails    int       `json:"login_fails"`
+	LoggedIn      bool      `json:"logged_in"`
+	LinkedTo      []string  `json:"linked_to,omitempty"`
+	Seen          []string  `json:"seen,omitempty"` // rules this agent has hit
 }
 
 type Event struct {
@@ -81,9 +82,10 @@ type Tracker struct {
 	canaries func(agentID string) []string
 	store    Store
 
-	// Decide reads these two for every visitor, so they must never wait for mu.
-	trapped sync.Map // agent id to time.Time
-	canary  sync.Map // secret to agent id
+	// Decide reads these for every visitor, so they must never wait for mu.
+	trapped  sync.Map // agent id to time.Time
+	released sync.Map // agent id to time.Time
+	canary   sync.Map // secret to agent id
 
 	mu        sync.RWMutex
 	agents    map[string]*Agent
@@ -167,6 +169,9 @@ func (t *Tracker) add(a *Agent) {
 	}
 	t.agents[a.ID] = a
 	t.trapped.Store(a.ID, a.TrappedUntil)
+	if !a.ReleasedUntil.IsZero() {
+		t.released.Store(a.ID, a.ReleasedUntil)
+	}
 	for _, c := range t.canaries(a.ID) {
 		t.canary.Store(c, a.ID)
 	}
@@ -182,6 +187,7 @@ func (t *Tracker) evict() {
 	for _, a := range all[:maxAgents/10] {
 		delete(t.agents, a.ID)
 		t.trapped.Delete(a.ID)
+		t.released.Delete(a.ID)
 		for _, c := range t.canaries(a.ID) {
 			t.canary.Delete(c)
 		}
@@ -205,6 +211,9 @@ func (t *Tracker) Trap(ip, client string, sticky time.Duration, rule, detail str
 	if fresh {
 		a = &Agent{ID: id, IP: ip, Client: client, FirstSeen: now}
 		t.add(a)
+	} else if !a.ReleasedUntil.IsZero() {
+		a.ReleasedUntil = time.Time{}
+		t.released.Delete(id)
 	}
 	a.LastSeen, a.TrappedUntil = now, now.Add(sticky)
 	t.trapped.Store(id, a.TrappedUntil)
@@ -227,8 +236,41 @@ func (t *Tracker) Update(id string, edit func(*Agent)) Agent {
 	}
 	edit(a)
 	t.trapped.Store(id, a.TrappedUntil)
+	if a.ReleasedUntil.IsZero() {
+		t.released.Delete(id)
+	} else {
+		t.released.Store(id, a.ReleasedUntil)
+	}
 	t.dirty[id] = true
 	return *a
+}
+
+// Release lets a client out of the trap and, for d, stops rules from catching it again.
+// It is meant for false alarms, such as a shared address that also ran a scanner.
+func (t *Tracker) Release(id string, d time.Duration) (Agent, bool) {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	a := t.agents[id]
+	if a == nil {
+		return Agent{}, false
+	}
+	now := time.Now()
+	a.TrappedUntil = now
+	if d > 0 {
+		a.ReleasedUntil = now.Add(d)
+		t.released.Store(id, a.ReleasedUntil)
+	} else {
+		a.ReleasedUntil = time.Time{}
+		t.released.Delete(id)
+	}
+	t.dirty[id] = true
+	return *a, true
+}
+
+// Released reports whether the client was let out and its grace window is still open.
+func (t *Tracker) Released(ip, client string) bool {
+	until, ok := t.released.Load(fingerprint(t.secret, ip, client))
+	return ok && time.Now().Before(until.(time.Time))
 }
 
 func (t *Tracker) Hit(id string) Agent {
