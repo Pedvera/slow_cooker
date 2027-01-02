@@ -14,7 +14,8 @@ import (
 type agentView struct {
 	Object string `json:"object"`
 	agents.Agent
-	Trapped bool `json:"trapped"`
+	Trapped  bool `json:"trapped"`
+	Released bool `json:"released"`
 }
 
 type eventView struct {
@@ -23,7 +24,8 @@ type eventView struct {
 }
 
 func viewAgent(a agents.Agent) agentView {
-	return agentView{"agent", a, time.Now().Before(a.TrappedUntil)}
+	now := time.Now()
+	return agentView{"agent", a, now.Before(a.TrappedUntil), now.Before(a.ReleasedUntil)}
 }
 
 // Control serves the decide endpoint and the API. It must not be reachable from the internet.
@@ -41,11 +43,12 @@ func Control(g *Guard, pit *tarpit.Pit, token string, extra map[string]http.Hand
 		writeJSON(w, http.StatusOK, viewAgent(a))
 	})
 	api.HandleFunc("POST /api/v1/agents/{id}/release", func(w http.ResponseWriter, r *http.Request) {
-		if _, ok := g.Tracker.Agent(r.PathValue("id")); !ok {
+		// The grace window keeps rules from trapping a false positive again right away.
+		a, ok := g.Tracker.Release(r.PathValue("id"), g.Sticky)
+		if !ok {
 			fail(w, http.StatusNotFound, "no such agent")
 			return
 		}
-		a := g.Tracker.Update(r.PathValue("id"), func(a *agents.Agent) { a.TrappedUntil = time.Now() })
 		writeJSON(w, http.StatusOK, viewAgent(a))
 	})
 	api.HandleFunc("GET /api/v1/events", func(w http.ResponseWriter, r *http.Request) {
@@ -62,11 +65,26 @@ func Control(g *Guard, pit *tarpit.Pit, token string, extra map[string]http.Hand
 		api.Handle(route, h)
 	}
 
+	apiAuth := func(r *http.Request) bool {
+		return token == "" || subtle.ConstantTimeCompare([]byte(r.Header.Get("Authorization")), []byte("Bearer "+token)) == 1
+	}
+	// Decide uses its own header, because Authorization may carry a leaked canary secret.
+	decideAuth := func(r *http.Request) bool {
+		return token == "" || subtle.ConstantTimeCompare([]byte(r.Header.Get("X-Cooker-Token")), []byte(token)) == 1
+	}
 	mux := http.NewServeMux()
-	mux.HandleFunc("/decide", g.Decide)
+	mux.HandleFunc("/decide", func(w http.ResponseWriter, r *http.Request) {
+		// When a token is set, the proxy must send it too, so an exposed control port
+		// cannot be used to probe rules or create trapped clients.
+		if !decideAuth(r) {
+			fail(w, http.StatusUnauthorized, "missing or wrong decision token")
+			return
+		}
+		g.Decide(w, r)
+	})
 	mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusNoContent) })
 	mux.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
-		if token != "" && subtle.ConstantTimeCompare([]byte(r.Header.Get("Authorization")), []byte("Bearer "+token)) != 1 {
+		if !apiAuth(r) {
 			fail(w, http.StatusUnauthorized, "missing or wrong token")
 			return
 		}

@@ -25,6 +25,7 @@ import (
 
 	"github.com/msoedov/slow_cooker/internal/agents"
 	"github.com/msoedov/slow_cooker/internal/bait"
+	"github.com/msoedov/slow_cooker/internal/metrics"
 	"github.com/msoedov/slow_cooker/internal/rules"
 	"github.com/msoedov/slow_cooker/internal/tarpit"
 )
@@ -70,6 +71,7 @@ func (s *Server) Serve(ctx context.Context, l net.Listener) error {
 		}
 		if s.active.Add(1) > s.MaxSessions {
 			s.active.Add(-1)
+			metrics.Add("ssh_rejected", 1)
 			if time.Since(lastFull) > time.Minute {
 				lastFull = time.Now()
 				slog.Warn("ssh is full, dropping connections", "sessions", s.MaxSessions, "ip", host(conn))
@@ -77,7 +79,10 @@ func (s *Server) Serve(ctx context.Context, l net.Listener) error {
 			conn.Close()
 			continue
 		}
+		metrics.Add("ssh_sessions", 1)
+		metrics.Add("ssh_active", 1)
 		go func() {
+			defer metrics.Add("ssh_active", -1)
 			defer s.active.Add(-1)
 			defer conn.Close()
 			s.handle(ctx, conn)

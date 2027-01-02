@@ -16,6 +16,7 @@ traps = ["files", "wordpress", "joomla", "laravel", "spring", "phpmyadmin", "gra
 sticky = "30m"
 
 data_dir = "data"
+# Proxies allowed to report client addresses. Add your proxy's subnet when it runs in Docker.
 trusted_proxies = ["127.0.0.0/8", "::1"]
 
 [allow]

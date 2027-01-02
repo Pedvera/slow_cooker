@@ -11,6 +11,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 
@@ -152,8 +153,23 @@ func (c *Config) check() error {
 	if c.Mode != "trap" && c.Mode != "observe" {
 		fail("mode must be trap or observe, not %q", c.Mode)
 	}
+	if !validHostPort(c.Listen) {
+		fail("listen %q must be a host:port address", c.Listen)
+	}
+	if !validHostPort(c.Control) {
+		fail("control %q must be a host:port address", c.Control)
+	}
 	if !loopback(c.Control) && c.Token == "" {
 		fail("control address %q is reachable from outside this machine, so token is required", c.Control)
+	}
+	if c.SSH.Listen != "" && !validHostPort(c.SSH.Listen) {
+		fail("ssh.listen %q must be a host:port address", c.SSH.Listen)
+	}
+	if c.SSH.Advertise != "" && !validHostPort(c.SSH.Advertise) {
+		fail("ssh.advertise %q must be a host:port address", c.SSH.Advertise)
+	}
+	if c.SSH.AcceptAfter < 0 {
+		fail("ssh: accept_after cannot be negative")
 	}
 	t := c.Tarpit
 	if t.PageTime < 0 || c.Sticky < 0 || c.SSH.Delay < 0 {
@@ -203,6 +219,15 @@ func (c *Config) check() error {
 		errs = append(errs, err)
 	}
 	return errors.Join(errs...)
+}
+
+func validHostPort(addr string) bool {
+	_, port, err := net.SplitHostPort(addr)
+	if err != nil {
+		return false
+	}
+	n, err := strconv.Atoi(port)
+	return err == nil && n >= 0 && n <= 65535
 }
 
 func loopback(addr string) bool {

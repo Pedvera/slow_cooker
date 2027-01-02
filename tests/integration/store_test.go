@@ -256,3 +256,36 @@ func TestTrackerRetriesOnlyFailedHalf(t *testing.T) {
 		t.Errorf("saved %d events, want 1", store.savedEvent)
 	}
 }
+
+func TestRedisSyncsAgentsAcrossInstances(t *testing.T) {
+	t.Parallel()
+	mini := miniredis.RunT(t)
+	open := func() *agents.Tracker {
+		store, err := agents.NewRedis("redis://" + mini.Addr())
+		if err != nil {
+			t.Fatal(err)
+		}
+		tr, err := agents.New(secret, store, canaries)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return tr
+	}
+	a, b := open(), open()
+	defer a.Close()
+	defer b.Close()
+	id := a.Trap("8.8.4.4", "remote-bot", time.Hour, "env", "GET /.env").ID
+	deadline := time.Now().Add(6 * time.Second)
+	for !b.Trapped("8.8.4.4", "remote-bot") {
+		if time.Now().After(deadline) {
+			t.Fatal("second instance never learned the trapped client")
+		}
+		time.Sleep(50 * time.Millisecond)
+	}
+	if _, ok := b.Agent(id); !ok {
+		t.Errorf("remote agent %s is missing", id)
+	}
+	if !b.IsCanary(world(id).DBPassword) {
+		t.Error("second instance does not know the remote canary")
+	}
+}
