@@ -215,9 +215,22 @@ func TestFileStopsAtMaxHold(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		pit := tarpit.Pit{Rate: 16, MaxHold: 10 * time.Minute}
 		start, got := time.Now(), 0
-		err := pit.File(t.Context(), bait.NewBlob("a.zip", "k"), 0, func(p []byte) error { got += len(p); return nil })
+		blob := bait.NewBlob("a.zip", "k")
+		err := pit.File(t.Context(), blob, 0, blob.Size, func(p []byte) error { got += len(p); return nil })
 		if err == nil || time.Since(start) != 10*time.Minute || got < 9_500 || got > 9_616 {
 			t.Errorf("%d bytes in %s, %v", got, time.Since(start), err)
 		}
 	})
+}
+
+func TestFileSendsOnlyRequestedLength(t *testing.T) {
+	t.Parallel()
+	pit := tarpit.Pit{Rate: 64, MaxHold: time.Minute}
+	var out []byte
+	if err := pit.File(t.Context(), bait.NewBlob("a.zip", "k"), 40, 30, func(p []byte) error { out = append(out, p...); return nil }); err != nil {
+		t.Fatal(err)
+	}
+	if len(out) != 30 {
+		t.Errorf("sent %d bytes, want 30", len(out))
+	}
 }

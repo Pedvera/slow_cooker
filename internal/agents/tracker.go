@@ -9,6 +9,8 @@ import (
 	"slices"
 	"sync"
 	"time"
+
+	"github.com/msoedov/slow_cooker/internal/metrics"
 )
 
 const (
@@ -20,21 +22,22 @@ const (
 )
 
 type Agent struct {
-	ID           string           `json:"id"`
-	IP           string           `json:"ip"`
-	Client       string           `json:"client"`
-	FirstSeen    time.Time        `json:"first_seen"`
-	LastSeen     time.Time        `json:"last_seen"`
-	TrappedUntil time.Time        `json:"trapped_until"`
-	Hits         int              `json:"hits"`
-	WastedMS     int64            `json:"wasted_ms"`
-	GoalMS       map[string]int64 `json:"goal_wasted_ms,omitempty"` // held time by lure goal
-	Framework    string           `json:"framework,omitempty"`
-	Tool         string           `json:"tool,omitempty"`
-	LoginFails   int              `json:"login_fails"`
-	LoggedIn     bool             `json:"logged_in"`
-	LinkedTo     []string         `json:"linked_to,omitempty"`
-	Seen         []string         `json:"seen,omitempty"` // rules this agent has hit
+	ID            string           `json:"id"`
+	IP            string           `json:"ip"`
+	Client        string           `json:"client"`
+	FirstSeen     time.Time        `json:"first_seen"`
+	LastSeen      time.Time        `json:"last_seen"`
+	TrappedUntil  time.Time        `json:"trapped_until"`
+	Hits          int              `json:"hits"`
+	WastedMS      int64            `json:"wasted_ms"`
+	ReleasedUntil time.Time        `json:"released_until,omitempty"`
+	GoalMS        map[string]int64 `json:"goal_wasted_ms,omitempty"` // held time by lure goal
+	Framework     string           `json:"framework,omitempty"`
+	Tool          string           `json:"tool,omitempty"`
+	LoginFails    int              `json:"login_fails"`
+	LoggedIn      bool             `json:"logged_in"`
+	LinkedTo      []string         `json:"linked_to,omitempty"`
+	Seen          []string         `json:"seen,omitempty"` // rules this agent has hit
 }
 
 type Event struct {
@@ -87,22 +90,24 @@ type Tracker struct {
 	canaries func(agentID string) []string
 	store    Store
 
-	// Decide reads these two for every visitor, so they must never wait for mu.
-	trapped sync.Map // agent id to time.Time
-	canary  sync.Map // secret to agent id
+	// Decide reads these for every visitor, so they must never wait for mu.
+	trapped  sync.Map // agent id to time.Time
+	released sync.Map // agent id to time.Time
+	canary   sync.Map // secret to agent id
 
-	mu      sync.RWMutex
-	agents  map[string]*Agent
-	events  []Event
-	hits    int64
-	wasted  int64
-	kinds   map[string]int64
-	rules   map[string]int64
-	goals   map[string]int64
-	dirty   map[string]bool
-	pending []Event
-	stop    chan struct{}
-	done    chan struct{}
+	mu        sync.RWMutex
+	agents    map[string]*Agent
+	events    []Event
+	hits      int64
+	wasted    int64
+	kinds     map[string]int64
+	rules     map[string]int64
+	goals     map[string]int64
+	dirty     map[string]bool
+	pending   []Event
+	stop      chan struct{}
+	done      chan struct{}
+	stopWatch func()
 }
 
 // New loads saved state. canaries lists the fake secrets shown to an agent.
@@ -126,8 +131,48 @@ func New(secret []byte, store Store, canaries func(string) []string) (*Tracker, 
 		}
 	}
 	t.events = events[max(0, len(events)-maxEvents):]
+	if w, ok := store.(interface {
+		Watch(func(Agent)) (func(), error)
+	}); ok {
+		stop, err := w.Watch(t.merge)
+		if err != nil {
+			slog.Warn("store sync failed", "err", err)
+		} else {
+			t.stopWatch = stop
+		}
+	}
 	go t.flushLoop()
 	return t, nil
+}
+
+// merge folds an agent saved by another instance into this one. Totals only grow
+// by the difference, so replaying the same state does not double count.
+func (t *Tracker) merge(in Agent) {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	a := t.agents[in.ID]
+	if a == nil {
+		cp := in
+		t.add(&cp)
+		t.hits += int64(in.Hits)
+		t.wasted += in.WastedMS
+		return
+	}
+	if d := int64(in.Hits) - int64(a.Hits); d > 0 {
+		a.Hits = in.Hits
+		t.hits += d
+	}
+	if d := in.WastedMS - a.WastedMS; d > 0 {
+		a.WastedMS = in.WastedMS
+		t.wasted += d
+	}
+	if in.TrappedUntil.After(a.TrappedUntil) {
+		a.TrappedUntil = in.TrappedUntil
+		t.trapped.Store(a.ID, a.TrappedUntil)
+	}
+	if in.LastSeen.After(a.LastSeen) {
+		a.LastSeen = in.LastSeen
+	}
 }
 
 func (t *Tracker) add(a *Agent) {
@@ -136,6 +181,9 @@ func (t *Tracker) add(a *Agent) {
 	}
 	t.agents[a.ID] = a
 	t.trapped.Store(a.ID, a.TrappedUntil)
+	if !a.ReleasedUntil.IsZero() {
+		t.released.Store(a.ID, a.ReleasedUntil)
+	}
 	for _, c := range t.canaries(a.ID) {
 		t.canary.Store(c, a.ID)
 	}
@@ -151,6 +199,7 @@ func (t *Tracker) evict() {
 	for _, a := range all[:maxAgents/10] {
 		delete(t.agents, a.ID)
 		t.trapped.Delete(a.ID)
+		t.released.Delete(a.ID)
 		for _, c := range t.canaries(a.ID) {
 			t.canary.Delete(c)
 		}
@@ -174,6 +223,9 @@ func (t *Tracker) Trap(ip, client string, sticky time.Duration, rule, detail str
 	if fresh {
 		a = &Agent{ID: id, IP: ip, Client: client, FirstSeen: now}
 		t.add(a)
+	} else if !a.ReleasedUntil.IsZero() {
+		a.ReleasedUntil = time.Time{}
+		t.released.Delete(id)
 	}
 	a.LastSeen, a.TrappedUntil = now, now.Add(sticky)
 	t.trapped.Store(id, a.TrappedUntil)
@@ -196,8 +248,41 @@ func (t *Tracker) Update(id string, edit func(*Agent)) Agent {
 	}
 	edit(a)
 	t.trapped.Store(id, a.TrappedUntil)
+	if a.ReleasedUntil.IsZero() {
+		t.released.Delete(id)
+	} else {
+		t.released.Store(id, a.ReleasedUntil)
+	}
 	t.dirty[id] = true
 	return *a
+}
+
+// Release lets a client out of the trap and, for d, stops rules from catching it again.
+// It is meant for false alarms, such as a shared address that also ran a scanner.
+func (t *Tracker) Release(id string, d time.Duration) (Agent, bool) {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	a := t.agents[id]
+	if a == nil {
+		return Agent{}, false
+	}
+	now := time.Now()
+	a.TrappedUntil = now
+	if d > 0 {
+		a.ReleasedUntil = now.Add(d)
+		t.released.Store(id, a.ReleasedUntil)
+	} else {
+		a.ReleasedUntil = time.Time{}
+		t.released.Delete(id)
+	}
+	t.dirty[id] = true
+	return *a, true
+}
+
+// Released reports whether the client was let out and its grace window is still open.
+func (t *Tracker) Released(ip, client string) bool {
+	until, ok := t.released.Load(fingerprint(t.secret, ip, client))
+	return ok && time.Now().Before(until.(time.Time))
 }
 
 func (t *Tracker) Hit(id string) Agent {
@@ -359,6 +444,7 @@ func (t *Tracker) flush() {
 	if err == nil {
 		return
 	}
+	metrics.Add("store_errors", 1)
 	slog.Error("store write failed, will retry", "err", err)
 	t.mu.Lock()
 	defer t.mu.Unlock()
@@ -370,6 +456,9 @@ func (t *Tracker) flush() {
 }
 
 func (t *Tracker) Close() error {
+	if t.stopWatch != nil {
+		t.stopWatch()
+	}
 	close(t.stop)
 	<-t.done
 	return t.store.Close()

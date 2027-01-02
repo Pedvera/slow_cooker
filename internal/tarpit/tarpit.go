@@ -49,20 +49,25 @@ func (p *Pit) Page(ctx context.Context, body []byte, write func([]byte) error) e
 	return nil
 }
 
-// File trickles src from offset until it ends or MaxHold passes.
-func (p *Pit) File(ctx context.Context, src io.ReaderAt, offset int64, write func([]byte) error) error {
+// File trickles length bytes of src from offset, stopping early when MaxHold passes.
+func (p *Pit) File(ctx context.Context, src io.ReaderAt, offset, length int64, write func([]byte) error) error {
 	ctx, cancel := context.WithTimeout(ctx, p.MaxHold)
 	defer cancel()
+	if length <= 0 {
+		return nil
+	}
 	buf := make([]byte, p.Rate)
-	for {
-		n, err := src.ReadAt(buf, offset)
+	for length > 0 {
+		want := min(int64(len(buf)), length)
+		n, err := src.ReadAt(buf[:want], offset)
 		if n > 0 {
 			if werr := write(buf[:n]); werr != nil {
 				return werr
 			}
 			offset += int64(n)
+			length -= int64(n)
 		}
-		if err == io.EOF {
+		if err == io.EOF || length <= 0 {
 			return nil
 		}
 		if err != nil {
@@ -72,6 +77,7 @@ func (p *Pit) File(ctx context.Context, src io.ReaderAt, offset int64, write fun
 			return err
 		}
 	}
+	return nil
 }
 
 func Sleep(ctx context.Context, d time.Duration) error {

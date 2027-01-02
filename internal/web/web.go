@@ -19,6 +19,7 @@ import (
 	"github.com/msoedov/slow_cooker/internal/agents"
 	"github.com/msoedov/slow_cooker/internal/bait"
 	"github.com/msoedov/slow_cooker/internal/lure"
+	"github.com/msoedov/slow_cooker/internal/metrics"
 	"github.com/msoedov/slow_cooker/internal/rules"
 	"github.com/msoedov/slow_cooker/internal/tarpit"
 )
@@ -70,10 +71,18 @@ func (g *Guard) Decide(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(http.StatusNoContent)
 		return
 	}
+	secret := authSecret(r)
+	canary := secret != "" && g.Tracker.IsCanary(secret)
+	// A released client gets its grace window even if a rule would match again;
+	// a leaked secret still gives it away while it reuses the canary.
+	if !g.Observe && !canary && g.Tracker.Released(ip.String(), client) {
+		w.WriteHeader(http.StatusNoContent)
+		return
+	}
 	id := ""
 	if rule := g.Rules.Match(method, path, rules.Query(uri), client); rule != nil {
 		id = rule.ID
-	} else if secret := authSecret(r); secret != "" && g.Tracker.IsCanary(secret) {
+	} else if canary {
 		id = "canary"
 	} else if !g.Observe && g.Tracker.Trapped(ip.String(), client) {
 		id = "sticky"
@@ -151,7 +160,9 @@ func (t *Trap) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if !t.Pit.Enter() {
+		metrics.Add("trap_full", 1)
 		t.warnFull(ip.String())
+		noStore(w.Header())
 		w.Header().Set("Retry-After", "60")
 		http.Error(w, "Service Unavailable", http.StatusServiceUnavailable)
 		return
@@ -237,21 +248,35 @@ func (t *Trap) respond(r *http.Request, rule *rules.Rule, agent agents.Agent, pa
 	return resp
 }
 
+// noStore keeps caches, crawlers and shared proxies from storing fake secrets and lures.
+func noStore(h http.Header) {
+	h.Set("Cache-Control", "no-store")
+	h.Set("X-Robots-Tag", "noindex, nofollow")
+}
+
 // send writes the response slowly. It updates the status and counts the bytes for the log.
 func (t *Trap) send(w http.ResponseWriter, r *http.Request, resp *bait.Response, sent *int64) {
-	size, offset := int64(len(resp.Body)), int64(0)
-	if resp.Blob != nil {
-		size = resp.Blob.Size
-		offset = rangeStart(r.Header.Get("Range"), size)
-	}
+	offset, length := int64(0), int64(len(resp.Body))
 	for k, v := range resp.Header {
 		w.Header()[k] = v
 	}
-	w.Header().Set("Content-Length", strconv.FormatInt(size-offset, 10))
-	if offset > 0 {
-		resp.Status = http.StatusPartialContent
-		w.Header().Set("Content-Range", "bytes "+strconv.FormatInt(offset, 10)+"-"+strconv.FormatInt(size-1, 10)+"/"+strconv.FormatInt(size, 10))
+	noStore(w.Header())
+	if resp.Blob != nil {
+		size := resp.Blob.Size
+		length = size
+		if rng, ok, unsatisfiable := parseRange(r.Header.Get("Range"), size); ok {
+			if unsatisfiable {
+				resp.Status = http.StatusRequestedRangeNotSatisfiable
+				w.Header().Set("Content-Range", "bytes */"+strconv.FormatInt(size, 10))
+				w.Header().Set("Content-Length", "0")
+				w.WriteHeader(resp.Status)
+				return
+			}
+			offset, length, resp.Status = rng.start, rng.length, http.StatusPartialContent
+			w.Header().Set("Content-Range", "bytes "+strconv.FormatInt(offset, 10)+"-"+strconv.FormatInt(offset+length-1, 10)+"/"+strconv.FormatInt(size, 10))
+		}
 	}
+	w.Header().Set("Content-Length", strconv.FormatInt(length, 10))
 	w.WriteHeader(resp.Status)
 	control := http.NewResponseController(w)
 	write := func(p []byte) error {
@@ -268,7 +293,7 @@ func (t *Trap) send(w http.ResponseWriter, r *http.Request, resp *bait.Response,
 	}
 	var err error
 	if resp.Blob != nil {
-		err = t.Pit.File(r.Context(), resp.Blob, offset, write)
+		err = t.Pit.File(r.Context(), resp.Blob, offset, length, write)
 	} else {
 		err = t.Pit.Page(r.Context(), resp.Body, write)
 	}
@@ -287,17 +312,52 @@ func readBody(w http.ResponseWriter, r *http.Request) ([]byte, error) {
 	return body, err
 }
 
-func rangeStart(header string, size int64) int64 {
-	spec, ok := strings.CutPrefix(header, "bytes=")
-	if !ok || strings.Contains(spec, ",") {
-		return 0
+type httpRange struct{ start, length int64 }
+
+// parseRange reads one byte range. ok is false when the header is absent, malformed
+// or asks for several ranges, and the whole body is then served. unsatisfiable is true
+// for a well-formed range that lies past the end of the file.
+func parseRange(header string, size int64) (r httpRange, ok, unsatisfiable bool) {
+	spec, found := strings.CutPrefix(strings.TrimSpace(header), "bytes=")
+	if !found || size <= 0 || strings.Contains(spec, ",") {
+		return httpRange{}, false, false
 	}
-	from, to, _ := strings.Cut(spec, "-")
-	n, err := strconv.ParseInt(from, 10, 64)
-	if err != nil || to != "" || n < 0 || n >= size {
-		return 0
+	first, last, found := strings.Cut(spec, "-")
+	if !found {
+		return httpRange{}, false, false
 	}
-	return n
+	first, last = strings.TrimSpace(first), strings.TrimSpace(last)
+	if first == "" {
+		n, err := strconv.ParseInt(last, 10, 64)
+		if err != nil || n < 0 {
+			return httpRange{}, false, false
+		}
+		if n == 0 {
+			return httpRange{}, true, true
+		}
+		if n > size {
+			n = size
+		}
+		return httpRange{start: size - n, length: n}, true, false
+	}
+	start, err := strconv.ParseInt(first, 10, 64)
+	if err != nil || start < 0 {
+		return httpRange{}, false, false
+	}
+	if start >= size {
+		return httpRange{}, true, true
+	}
+	end := size - 1
+	if last != "" {
+		e, err := strconv.ParseInt(last, 10, 64)
+		if err != nil || e < start {
+			return httpRange{}, false, false
+		}
+		if e < end {
+			end = e
+		}
+	}
+	return httpRange{start: start, length: end - start + 1}, true, false
 }
 
 func authSecret(r *http.Request) string {

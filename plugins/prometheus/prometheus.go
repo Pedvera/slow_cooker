@@ -11,6 +11,7 @@ import (
 	"sync"
 
 	"github.com/msoedov/slow_cooker/internal/agents"
+	"github.com/msoedov/slow_cooker/internal/metrics"
 	"github.com/msoedov/slow_cooker/plugins"
 )
 
@@ -48,6 +49,18 @@ func start(h plugins.Host) (plugins.Plugin, error) {
 			fmt.Fprint(w, "# TYPE slow_cooker_wasted_seconds_by_goal counter\n")
 			for _, goal := range slices.Sorted(maps.Keys(s.Goals)) {
 				fmt.Fprintf(w, "slow_cooker_wasted_seconds_by_goal{goal=%q} %.3f\n", goal, float64(s.Goals[goal])/1000)
+			}
+			snap := metrics.Snapshot()
+			for _, m := range []struct{ key, name, kind string }{
+				{"alert_failed", "slow_cooker_alert_failed_total", "counter"},
+				{"alert_skipped", "slow_cooker_alert_skipped_total", "counter"},
+				{"store_errors", "slow_cooker_store_errors_total", "counter"},
+				{"trap_full", "slow_cooker_trap_full_total", "counter"},
+				{"ssh_sessions", "slow_cooker_ssh_sessions_total", "counter"},
+				{"ssh_rejected", "slow_cooker_ssh_rejected_total", "counter"},
+				{"ssh_active", "slow_cooker_ssh_active", "gauge"},
+			} {
+				fmt.Fprintf(w, "# TYPE %s %s\n%s %d\n", m.name, m.kind, m.name, snap[m.key])
 			}
 			fmt.Fprint(w, "# TYPE slow_cooker_events_total counter\n")
 			mu.Lock()
