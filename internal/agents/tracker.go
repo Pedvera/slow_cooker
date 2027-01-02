@@ -9,6 +9,8 @@ import (
 	"slices"
 	"sync"
 	"time"
+
+	"github.com/msoedov/slow_cooker/internal/metrics"
 )
 
 const (
@@ -327,6 +329,7 @@ func (t *Tracker) flush() {
 	if err == nil {
 		return
 	}
+	metrics.Add("store_errors", 1)
 	slog.Error("store write failed, will retry", "err", err)
 	t.mu.Lock()
 	defer t.mu.Unlock()
